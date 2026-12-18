@@ -8,7 +8,7 @@ Schema migrations stay on this branch. Latest forward migration on disk: `0018_s
 ## Release candidate phases
 
 - [x] Phase 0 guardrails and qa-doctor exit 0 (`node scripts/ci-guardrails.mjs`, `node scripts/qa-doctor.mjs`)
-- [ ] Phase 1 unit and PostgreSQL tests
+- [x] Phase 1 unit and PostgreSQL tests. No new migration: Quick-PIN, formula, technician preference, Bundesland (`holiday_region`), daily stamp claims, and `capacity_slot` were already present. PIN lock now expires at `pin_locked_until`. Unit 69 exit 0. PostgreSQL 40 exit 0.
 - [ ] Phase 2 setup, PIN switch, production salon menu
 - [ ] Phase 3 Salonized and Treatwell fixtures plus owner CSV upload
 - [ ] Phase 4–5 missing desk controls
