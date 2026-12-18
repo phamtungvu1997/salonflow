@@ -1,0 +1,8 @@
+Buchungsnummer: TW-44021
+Kundin: Mara Nordlicht
+Telefon: +4917612340001
+Behandlung: Maniküre Klassisch
+Mitarbeiterin: Lina Holm
+Datum: 20.01.2027
+Uhrzeit: 11:00
+Dauer: 45 Minuten

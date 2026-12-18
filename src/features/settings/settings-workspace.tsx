@@ -21,6 +21,7 @@ import {
   DeferredV1Section,
   OnlineBookingsSection,
 } from "./online-customers-sections";
+import { SalonizedImportSection } from "./salonized-import-section";
 import { ServicesSettingsSection } from "./services-categories-sections";
 import {
   type AbsenceRecord,
@@ -282,12 +283,15 @@ export function SettingsWorkspace({
         ) : null}
 
         {!loading && activeSection === "users" ? (
-          <UserAccountsSection
-            salonId={salonId}
-            userAccounts={userAccounts}
-            activityLogs={activityLogs}
-            onRefresh={loadAllSettingsData}
-          />
+          <>
+            <UserAccountsSection
+              salonId={salonId}
+              userAccounts={userAccounts}
+              activityLogs={activityLogs}
+              onRefresh={loadAllSettingsData}
+            />
+            <SalonizedImportSection salonId={salonId} />
+          </>
         ) : null}
 
         {!loading && activeSection === "company" ? (

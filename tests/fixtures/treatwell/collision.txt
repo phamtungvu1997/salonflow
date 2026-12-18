@@ -1,0 +1,8 @@
+Buchungsnummer: TW-44021
+Kundin: Mara Nordlicht
+Behandlung: Gellack
+Mitarbeiterin: Lina Holm
+Datum: 21.01.2027
+Uhrzeit: 15:00
+Dauer: 60 Minuten
+Der gleiche Buchungscode bleibt ein offener Konflikt und wird nicht still verworfen.

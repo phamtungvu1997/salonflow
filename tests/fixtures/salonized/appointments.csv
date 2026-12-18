@@ -1,0 +1,3 @@
+id,kunden-id,name,telefon,email,leistung,dauer,preis,mitarbeiter,datum,uhrzeit,notiz,marketing_opt_in
+sz_1001,kd_nordlicht,Mara Nordlicht,+4917612340001,mara.nordlicht@example.com,Maniküre Klassisch,45,"32,00",Lina Holm,2026-11-02,10:00,Formel rosa,nein
+sz_1002,kd_nordlicht,Mara Nordlicht,+4917612340001,mara.nordlicht@example.com,Gellack,60,"42,00",Lina Holm,2027-01-20,14:30,Wie beim letzten Mal,nein

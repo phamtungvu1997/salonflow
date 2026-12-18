@@ -10,7 +10,7 @@ export async function runSalonizedImport(sql: Db, csvText: string, options: Impo
     salonId: options.salonId,
     writeCustomers: !options.dryRun,
   });
-  if (options.dryRun || !prepared.written) return { ...prepared, booked: 0 };
+  if (options.dryRun || !prepared.written) return { ...prepared, booked: 0, historicalApplied: 0, rewardsMinted: 0 };
   const customerIds = prepared.customerIds as Record<string, string>;
   const staffByName = prepared.staffByName as Record<string, string>;
   const serviceByName = prepared.serviceByName as Record<string, string>;

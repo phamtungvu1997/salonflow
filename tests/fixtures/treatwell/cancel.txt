@@ -1,0 +1,5 @@
+Buchungsnummer: TW-44021
+Status: Storniert
+Kundin: Mara Nordlicht
+Datum: 20.01.2027
+Uhrzeit: 11:00
