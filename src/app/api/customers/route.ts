@@ -43,6 +43,7 @@ export async function GET(request: Request) {
     const segment = url.searchParams.get("segment")?.trim() ?? "";
 
     const like = `%${query.replace(/[%_\\]/g, "\\$&")}%`;
+    const last4 = /^\d{4}$/.test(query);
     if (!salonId) throw new BookingError(422, "salon", "Salon fehlt.");
     assertSalon(user, salonId);
     const sql = getSql();
@@ -105,6 +106,13 @@ export async function GET(request: Request) {
         OR coalesce(lc.email, '') ILIKE ${like}
         OR coalesce(lc.city, '') ILIKE ${like}
         OR coalesce(lc.address_line, '') ILIKE ${like}
+        OR (
+          ${last4}
+          AND (
+            right(regexp_replace(coalesce(lc.phone_normalized, ''), '[^0-9]', '', 'g'), 4) = ${query}
+            OR right(regexp_replace(coalesce(lc.phone_landline, ''), '[^0-9]', '', 'g'), 4) = ${query}
+          )
+        )
       )
       GROUP BY
         lc.id, lc.display_name, lc.first_name, lc.last_name, lc.gender, lc.birth_date,

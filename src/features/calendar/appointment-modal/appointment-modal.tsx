@@ -355,6 +355,25 @@ export function AppointmentModal({
 
   const end = totalDuration > 0 ? minutesLabel(toMinute(start) + totalDuration) : null;
 
+  async function repeatLastVisit() {
+    if (!selected) return;
+    try {
+      const body = await api<{
+        visit: { serviceId: string | null; staffId: string; notes: string | null } | null;
+      }>(`/api/customers/${selected.id}/last-visit?salonId=${encodeURIComponent(salonId)}`);
+      if (!body.visit) {
+        setError("Für diese Kundin liegt noch kein Termin vor.");
+        return;
+      }
+      if (body.visit.serviceId) chooseService(body.visit.serviceId);
+      if (body.visit.staffId) setStaffId(body.visit.staffId);
+      if (body.visit.notes) setNotes(body.visit.notes);
+      setError(null);
+    } catch {
+      setError("Der letzte Termin konnte nicht geladen werden.");
+    }
+  }
+
   function chooseService(id: string) {
     setServiceId(id);
     setCatalogNotice(null);
@@ -796,6 +815,7 @@ export function AppointmentModal({
                   setQuery("");
                   setResults([]);
                 }}
+                onRepeatLast={() => void repeatLastVisit()}
               />
               {error instanceof ApiError ? (
                 <p role="status" className="px-4 py-2 text-sm text-[#b42318]">

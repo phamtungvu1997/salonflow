@@ -21,6 +21,8 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/features/booking/api";
 import { LoyaltyProfileCard } from "@/features/loyalty/loyalty-controls";
+import { FormulaCard } from "@/features/customers/formula-card";
+import { whatsAppLink } from "@/lib/phone-match";
 import { formatPrice } from "@/features/calendar/calendar-date";
 import {
   CustomerAppointmentRecord,
@@ -121,6 +123,7 @@ export function CustomerProfileView({
   }
 
   const currentCustomer = customer;
+  const waLink = whatsAppLink(currentCustomer.phone);
 
   async function toggleSetting(
     field:
@@ -389,9 +392,23 @@ export function CustomerProfileView({
                   <dt className="font-medium text-[#6a6f76]">Mobil</dt>
                   <dd className="text-right font-medium text-[#2563eb]">
                     {currentCustomer.phone ? (
-                      <a href={`tel:${currentCustomer.phone}`} className="hover:underline">
-                        {currentCustomer.phone}
-                      </a>
+                      <span className="flex flex-col items-end gap-1">
+                        <a href={`tel:${currentCustomer.phone}`} className="inline-flex min-h-11 items-center hover:underline">
+                          {currentCustomer.phone}
+                        </a>
+                        {waLink ? (
+                          <a
+                            href={waLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-h-11 items-center font-semibold"
+                            data-testid="customer-whatsapp"
+                          >
+                            WhatsApp
+                          </a>
+                        ) : null}
+                        <span className="text-[11px] text-[#8a9099]">Sandbox · SalonFlow sendet keine Nachricht</span>
+                      </span>
                     ) : (
                       <span className="text-[#8a9099]">—</span>
                     )}
@@ -417,6 +434,8 @@ export function CustomerProfileView({
                 </div>
               </dl>
             </div>
+
+            <FormulaCard salonId={salonId} customerId={currentCustomer.id} />
 
             {/* Settings Card (Toggles) */}
             <div

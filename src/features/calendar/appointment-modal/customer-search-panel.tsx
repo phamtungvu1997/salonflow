@@ -17,6 +17,7 @@ export function CustomerSearchPanel({
   onNewName,
   walkIn,
   onWalkIn,
+  onRepeatLast,
 }: {
   query: string;
   onQuery: (value: string) => void;
@@ -29,6 +30,7 @@ export function CustomerSearchPanel({
   onNewName: (value: string) => void;
   walkIn: boolean;
   onWalkIn: () => void;
+  onRepeatLast?: () => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -103,7 +105,7 @@ export function CustomerSearchPanel({
       </div>
       <button
         type="button"
-        className="mt-2 text-sm font-medium text-[var(--brand-purple)] hover:underline"
+        className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-[var(--brand-purple)]"
         onClick={onAdd}
         data-testid="booking-customer-add"
       >
@@ -136,6 +138,16 @@ export function CustomerSearchPanel({
         <div className="mt-4 rounded-lg border border-[#e6e8ee] px-3 py-2" data-testid="booking-customer-selected">
           <p className="text-[10px] font-medium uppercase tracking-[0.04em] text-[#8b919a]">Ausgewählt</p>
           <p className="text-sm font-medium">{selected.displayName}</p>
+          {onRepeatLast ? (
+            <button
+              type="button"
+              className="mt-2 min-h-11 rounded-md border border-[#e1e4ea] px-3 text-sm font-semibold"
+              data-testid="booking-repeat-last"
+              onClick={onRepeatLast}
+            >
+              Wie beim letzten Mal
+            </button>
+          ) : null}
         </div>
       ) : null}
       {walkIn ? (
