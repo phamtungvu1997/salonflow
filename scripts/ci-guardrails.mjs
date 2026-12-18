@@ -70,6 +70,7 @@ const PROTECTED_TABLES = [
   "loyalty_rewards",
   "loyalty_ledger",
   "loyalty_daily_stamp_claims",
+  "apple_wallet_registrations",
 ];
 
 const PROTECTED_IDENTIFIERS = [
@@ -100,6 +101,8 @@ const FORBIDDEN_PACKAGES = [
   "datev",
   "lexoffice",
   "sevdesk",
+  "react-native-iap",
+  "react-native-purchases",
 ];
 
 const FISCAL_SOURCE = [
@@ -495,6 +498,10 @@ function scanScheduling(relPath, source) {
   for (const pattern of [SQL_DML, DRIZZLE_DML, KYSELY_DML, PRISMA_DML]) {
     pattern.lastIndex = 0;
     for (const match of source.matchAll(pattern)) {
+      const statement = match[0].replace(/\s+/g, " ");
+      if (relPath.startsWith("src/lib/wallet/") && /apple_wallet_registrations/i.test(statement)) {
+        continue;
+      }
       const line = lineAt(source, match.index ?? 0);
       fail(
         "scheduling",
@@ -595,11 +602,48 @@ function checkBootScripts() {
   }
 }
 
+function scanMobileQuality() {
+  const mobileRoot = path.join(ROOT, "apps", "mobile");
+  if (!existsSync(mobileRoot)) return;
+  const manifestPath = path.join(mobileRoot, "package.json");
+  if (existsSync(manifestPath)) checkManifest(manifestPath, "apps/mobile/package.json");
+  const lockPath = path.join(mobileRoot, "package-lock.json");
+  if (existsSync(lockPath)) checkManifest(lockPath, "apps/mobile/package-lock.json");
+  const walkMobile = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (IGNORE_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walkMobile(full);
+        continue;
+      }
+      if (!entry.isFile() || !/\.(?:ts|tsx|js|jsx|mjs|json)$/.test(entry.name)) continue;
+      const text = readText(full);
+      if (text == null) continue;
+      const relPath = rel(full);
+      const lines = text.split(/\r?\n/);
+      lines.forEach((line, index) => {
+        if (/\bas\s+any\b/.test(line)) fail("mobile", `${relPath}:${index + 1}`, "as any");
+        if (/\bTODO\b/.test(line)) fail("mobile", `${relPath}:${index + 1}`, "TODO");
+        if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(line)) {
+          fail("mobile", `${relPath}:${index + 1}`, "empty catch");
+        }
+      });
+      if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(text)) {
+        const match = /catch\s*(?:\([^)]*\))?\s*\{\s*\}/.exec(text);
+        if (match) fail("mobile", `${relPath}:${lineAt(text, match.index ?? 0)}`, "empty catch");
+      }
+    }
+  };
+  walkMobile(mobileRoot);
+}
+
 checkManifest(path.join(ROOT, "package.json"), "package.json");
 const lockfile = path.join(ROOT, "package-lock.json");
 if (existsSync(lockfile)) checkManifest(lockfile, "package-lock.json");
 walk(ROOT);
 checkBootScripts();
+scanMobileQuality();
 
 if (violations.length > 0) {
   console.error(`ci-guardrails: failed (${violations.length})`);

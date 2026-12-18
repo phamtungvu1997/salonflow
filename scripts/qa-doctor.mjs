@@ -268,8 +268,50 @@ function checkEnv() {
 console.log(EXCLUSION);
 const tokens = loadForbidden();
 checkManifests(tokens);
+function scanMobileApp(packageTokens) {
+  const dir = path.join(ROOT, "apps", "mobile");
+  if (!existsSync(dir)) return;
+  const manifestPath = path.join(dir, "package.json");
+  if (existsSync(manifestPath)) {
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch (error) {
+      fail("apps/mobile/package.json", `invalid JSON (${error instanceof Error ? error.message : "parse error"})`);
+      manifest = null;
+    }
+    if (manifest) {
+      for (const name of collectNames(manifest)) {
+        if (packageIsForbidden(name, packageTokens)) fail("apps/mobile/package.json", `forbidden package ${name}`);
+      }
+    }
+  }
+  const visit = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".expo") continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+        continue;
+      }
+      if (!entry.isFile() || !/\.(?:ts|tsx)$/.test(entry.name)) continue;
+      const text = readFileSync(full, "utf8");
+      const where = rel(full);
+      const lines = text.split(/\r?\n/);
+      lines.forEach((line, index) => {
+        if (/\bas\s+any\b/.test(line)) fail(`${where}:${index + 1}`, "as any");
+        if (/@ts-ignore\b/.test(line)) fail(`${where}:${index + 1}`, "@ts-ignore");
+        if (/\b(?:TODO|FIXME)\b/.test(line)) fail(`${where}:${index + 1}`, "TODO/FIXME");
+      });
+      for (const line of emptyCatchLines(text)) fail(`${where}:${line}`, "empty catch");
+    }
+  };
+  visit(dir);
+}
+
 walk(path.join(ROOT, "src"), runtimeDependencyNames());
 checkEnv();
+scanMobileApp(tokens);
 
 if (violations.length > 0) {
   console.error(`qa-doctor: failed (${violations.length})`);
