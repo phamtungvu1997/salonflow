@@ -19,11 +19,7 @@ Checked on 18 December 2026 from this working tree. Nothing here is a production
 - `npm run prod:preflight` exited 1 with `pg_dump binary`. After migration `0016` was applied to the local `salonflow` database, that was the only remaining preflight line.
 - `npm run db:backup` exited 1. `findPgBin("pg_dump")` returns the bare name `pg_dump`, and `spawnSync` fails with `Error: spawnSync pg_dump ENOENT`.
 - `npm run db:restore-drill` exited 1 with `Error: pg_restore failed` at `scripts/db-restore-drill.mjs:27`. `spawnSync pg_restore` is `ENOENT`. The embedded Windows package at `node_modules/@embedded-postgres/windows-x64/native/bin` contains `postgres.exe`, `pg_ctl.exe`, and `initdb.exe`. It does not contain `pg_dump.exe` or `pg_restore.exe`.
-- Playwright (`npm run test:e2e`, `CI=true`, 32 tests) did not finish green. Failures seen in that run:
-  - `e2e/reception-calendar.spec.ts` expected `3 Termine` and received `3 Termine` plus the utilization line. The count and utilization are now separate elements; that run was still on the previous server build.
-  - `e2e/appointment-modal.spec.ts` could not click `appointment-cancel` because the dialog extended past the viewport. The dialog is now clamped to the viewport; that was also not re-run.
-  - `e2e/video-customers-reconstruction.spec.ts` expected Klara's appointment count `3` and saw `4`.
-  - `e2e/group-booking.spec.ts` hit `ERR_CONNECTION_REFUSED` on `http://127.0.0.1:3179/anmelden` after the dev server dropped.
+- Playwright (`npm run test:e2e`, `CI=true`) finished in 12.1 minutes: **22 passed, 9 failed, 1 flaky**. The server on port 3179 dropped during the run (`ERR_CONNECTION_REFUSED`). Failed specs: `appointment-modal`, `booking`, `core-integration-milestone`, `day-sheet`, `drag-drop-calendar`, `reception-calendar`, `video-customers-reconstruction`, `video-services-dependencies`, `video-settings-reconstruction`. `group-booking` was flaky after a connection refusal. The calendar count and dialog clamp fixes were not in that server build.
 
 ## Commands
 

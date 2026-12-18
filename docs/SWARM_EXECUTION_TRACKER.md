@@ -57,12 +57,12 @@ Loyalty is a visit-stamp ledger. Five completed eligible Berlin days unlock an i
 
 - [x] Guardrails, lint, typecheck, build
 - [x] Unit 68. PostgreSQL integration 40. Production seed abort covered by a unit test.
-- [~] Playwright: 32 tests started with `CI=true`. The run was not green. See `docs/GO_LIVE_READINESS.md`.
+- [~] Playwright finished: 22 passed, 9 failed, 1 flaky, 12.1 minutes. See `docs/GO_LIVE_READINESS.md`.
 - [ ] Backup and restore drill. Blocked on missing `pg_dump` / `pg_restore` binaries, not marked passed.
 
 ## Counts from this session
 
-Unit 68. PostgreSQL 40. Browser: not green (32 started).
+Unit 68. PostgreSQL 40. Browser: 22 passed, 9 failed, 1 flaky.
 
 ## Commands
 
