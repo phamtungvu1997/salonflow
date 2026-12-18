@@ -12,7 +12,7 @@ classification: "Internal project documentation — no customer data"
 ## Master Product & Engineering Architecture Blueprint
 
 **Version 2.0 — architecture 7 November 2026; implementation status 18 December 2026**  
-**Status:** The booking desk is implemented on `feat/salonflow-release-candidate` (PostgreSQL scheduling engine, reception calendar, group booking, visit stamp cards, chair capacity, German UI). It is not approved for production and is not merged to `main`.  
+**Status:** The booking desk is implemented on `feat/salonflow-final-rc` (PostgreSQL scheduling engine, reception calendar, group booking, visit stamp cards, chair capacity, German UI). It is not approved for production and is not merged to `main`.  
 **Audience:** Product Owner, Cursor Project Coordinator, UI/UX, frontend, backend, QA, security and DevOps engineers.  
 **Product:** An independently owned, internal-only booking platform for Jeannie Nagelstudio, Juliet – Salon de Beauté and a planned Heide salon.  
 **Go-live still required:** real owner accounts (no synthetic passwords on production), EU Postgres with a proven restore drill, Salonized import of the live books, and a tested Treatwell conflict procedure. See `docs/SWARM_EXECUTION_TRACKER.md`.

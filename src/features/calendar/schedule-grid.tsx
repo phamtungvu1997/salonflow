@@ -86,9 +86,9 @@ export function ScheduleGrid({
             <button key={key} data-testid={`schedule-count-${key}`} type="button" title="Tagesliste öffnen"
               onClick={() => onList(date)} className={cn(label, "hover:underline")}>{text}</button>
           ) : (
-            <span key={key} data-testid={`schedule-count-${key}`} className={cn(label, "leading-tight")}>
-              {text}
-              <span className="block text-[10px] font-normal">
+            <span key={key} className={cn(label, "leading-tight")}>
+              <span data-testid={`schedule-count-${key}`}>{text}</span>
+              <span data-testid={`schedule-utilization-${key}`} className="block text-[10px] font-normal">
                 {utilizationLabel(
                   (columns.find((column) => column.key === key)?.team[0]?.shifts ?? [])
                     .filter((shift) => shift.isoWeekday === isoWeekdayFromDate(date))

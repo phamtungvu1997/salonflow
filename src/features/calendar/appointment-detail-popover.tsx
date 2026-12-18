@@ -722,9 +722,10 @@ export function AppointmentDetailPopover({
 
   const viewportH = typeof window !== "undefined" ? window.innerHeight : 720;
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const maxHeight = Math.max(280, Math.floor(viewportH * 0.85));
   const top = anchorRect
-    ? Math.min(Math.max(16, anchorRect.top - 10), Math.max(16, viewportH - 360))
-    : 80;
+    ? Math.min(Math.max(16, anchorRect.top - 10), Math.max(16, viewportH - maxHeight - 8))
+    : 16;
   const left = anchorRect
     ? Math.min(Math.max(16, anchorRect.left + 12), Math.max(16, viewportW - 360))
     : 260;
@@ -742,7 +743,7 @@ export function AppointmentDetailPopover({
         aria-label={customerDisplay.displayName}
         data-testid="appointment-dialog"
         onMouseDown={(event) => event.stopPropagation()}
-        style={{ top, left }}
+        style={{ top, left, maxHeight: Math.max(240, viewportH - top - 8) }}
         className="fixed z-50 max-h-[85vh] w-[360px] overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_36px_rgba(15,23,42,0.18)]"
       >
         {/* Header: Customer Name + Link + Phone + Retention Badge + Close X (matching frame_030.png) */}
@@ -867,7 +868,7 @@ export function AppointmentDetailPopover({
         </div>
 
         {/* Salonized Action Footer: Pencil (Edit), Report/Note, Cancel & More */}
-        <div className="mt-3 flex items-center justify-between border-t border-[#f0f2f5] pt-3">
+        <div className="sticky bottom-0 z-10 mt-3 flex items-center justify-between border-t border-[#f0f2f5] bg-white pt-3">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
