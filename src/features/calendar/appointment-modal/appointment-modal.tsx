@@ -51,6 +51,8 @@ export function AppointmentModal({
   initialStaff,
   services: initialServices,
   preselectedCustomer = null,
+  initialNotes = "",
+  initialTechnicianPreference = "any",
   onClose,
   onBooked,
 }: {
@@ -62,6 +64,8 @@ export function AppointmentModal({
   initialStaff: ModalStaff[];
   services: ModalService[];
   preselectedCustomer?: ModalCustomer | null;
+  initialNotes?: string;
+  initialTechnicianPreference?: "requested" | "any";
   onClose: () => void;
   onBooked: (message?: string, bookedDate?: string) => Promise<void>;
 }) {
@@ -104,7 +108,8 @@ export function AppointmentModal({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [walkIn, setWalkIn] = useState(false);
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(initialNotes);
+  const [requestedTechnician, setRequestedTechnician] = useState(initialTechnicianPreference === "requested");
   const [facilityResources, setFacilityResources] = useState<
     { id: string; name: string; resourceType: string }[]
   >([]);
@@ -263,7 +268,11 @@ export function AppointmentModal({
           setResults(body.customers);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setError((current) => current ?? "Kundinnen konnten nicht geladen werden. Bitte Verbindung prüfen.");
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -461,6 +470,7 @@ export function AppointmentModal({
           start: slotTarget.start,
           notes: notes.trim() || undefined,
           resourceId: resourceId || undefined,
+          technicianPreference: requestedTechnician ? "requested" as const : "any" as const,
         };
         await postBooking(primary);
 
@@ -735,6 +745,16 @@ export function AppointmentModal({
                     setGroupGuests((prev) => prev.filter((guest) => guest.key !== key))
                   }
                 />
+                <label className="mb-2 flex min-h-11 items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="h-5 w-5"
+                    checked={requestedTechnician}
+                    data-testid="booking-requested-technician"
+                    onChange={(event) => setRequestedTechnician(event.target.checked)}
+                  />
+                  Wunschmitarbeiterin
+                </label>
                 <AppointmentNotes value={notes} onChange={setNotes} />
               </div>
             </div>

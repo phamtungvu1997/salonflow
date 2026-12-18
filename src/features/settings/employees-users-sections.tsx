@@ -46,8 +46,8 @@ export function UserAccountsSection({
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("SalonFlow!2026");
-  const [repeatPassword, setRepeatPassword] = useState("SalonFlow!2026");
+  const [password, setPassword] = useState("");
+  const [repeatPassword, setRepeatPassword] = useState("");
   const [role, setRole] = useState<UserAccountRow["role"]>("manager");
   const [autoSignOut15Min, setAutoSignOut15Min] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -129,6 +129,8 @@ export function UserAccountsSection({
       setFirstName("");
       setLastName("");
       setEmail("");
+      setPassword("");
+      setRepeatPassword("");
       await onRefresh();
     } finally {
       setSubmitting(false);
@@ -328,6 +330,7 @@ export function UserAccountsSection({
                   </label>
                   <input
                     type="password"
+                    data-testid="new-user-password"
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
@@ -339,6 +342,7 @@ export function UserAccountsSection({
                   </label>
                   <input
                     type="password"
+                    data-testid="new-user-password-repeat"
                     value={repeatPassword}
                     onChange={(event) => setRepeatPassword(event.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"

@@ -36,10 +36,10 @@ function shiftIso(date: string, days: number): string {
   return addDays(date, days);
 }
 
-/** Statutory holidays for Hamburg, where Jeannie and Juliet operate. */
-export function germanHolidaysForYear(year: number): { name: string; date: string }[] {
+/** Statutory holidays. DE-HH (Jeannie, Juliet) and DE-SH (Heide) both include Reformationstag. */
+export function holidaysForRegion(region: string, year: number): { name: string; date: string }[] {
   const easter = easterSundayIso(year);
-  return [
+  const days = [
     { name: "Neujahr", date: isoDate(year, 1, 1) },
     { name: "Karfreitag", date: shiftIso(easter, -2) },
     { name: "Ostermontag", date: shiftIso(easter, 1) },
@@ -47,10 +47,37 @@ export function germanHolidaysForYear(year: number): { name: string; date: strin
     { name: "Christi Himmelfahrt", date: shiftIso(easter, 39) },
     { name: "Pfingstmontag", date: shiftIso(easter, 50) },
     { name: "Tag der Deutschen Einheit", date: isoDate(year, 10, 3) },
-    { name: "Reformationstag", date: isoDate(year, 10, 31) },
     { name: "1. Weihnachtstag", date: isoDate(year, 12, 25) },
     { name: "2. Weihnachtstag", date: isoDate(year, 12, 26) },
   ];
+  if (region === "DE-HH" || region === "DE-SH") {
+    days.push({ name: "Reformationstag", date: isoDate(year, 10, 31) });
+  }
+  return days;
+}
+
+export function germanHolidaysForYear(year: number): { name: string; date: string }[] {
+  return holidaysForRegion("DE-HH", year);
+}
+
+export function regionalHolidayName(region: string, isoDateValue: string): string | null {
+  const year = Number(isoDateValue.slice(0, 4));
+  return holidaysForRegion(region, year).find((day) => day.date === isoDateValue)?.name ?? null;
+}
+
+/** Public booking stays closed on the salon Bundesland holiday unless that date is explicitly disabled. */
+export async function isPublicHolidayClosed(sql: Db, salonId: string, isoDateValue: string): Promise<boolean> {
+  const salons = await sql<{ holiday_region: string }[]>`
+    SELECT holiday_region FROM salons WHERE id = ${salonId}
+  `;
+  const region = salons[0]?.holiday_region || "DE-HH";
+  if (!regionalHolidayName(region, isoDateValue)) return false;
+  const overrides = await sql<{ enabled: boolean }[]>`
+    SELECT enabled FROM salon_holidays
+    WHERE salon_id = ${salonId} AND holiday_date = ${isoDateValue}
+  `;
+  if (overrides.some((row) => row.enabled === false)) return false;
+  return true;
 }
 
 async function ensureHolidayTable(sql: Db) {
@@ -121,8 +148,12 @@ export async function syncHolidayAbsences(sql: Db, salonId: string, holidayId: s
 
 export async function ensureGermanHolidays(sql: Db, salonId: string, years: number[]) {
   await ensureHolidayTable(sql);
+  const regionRows = await sql<{ holiday_region: string }[]>`
+    SELECT holiday_region FROM salons WHERE id = ${salonId}
+  `;
+  const region = regionRows[0]?.holiday_region || "DE-HH";
   for (const year of years) {
-    for (const holiday of germanHolidaysForYear(year)) {
+    for (const holiday of holidaysForRegion(region, year)) {
       const id = `hol_${salonId}_${holiday.date}`;
       const inserted = await sql<{ id: string }[]>`
         INSERT INTO salon_holidays (id, salon_id, name, holiday_date, enabled)

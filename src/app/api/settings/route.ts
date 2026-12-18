@@ -12,7 +12,7 @@ const updateSettingsSchema = z.object({
   currency: z.string().trim().min(2).max(10).optional(),
   timeZone: z.string().trim().min(3).max(64).optional(),
   weekStart: z.enum(["monday", "sunday"]).optional(),
-  timeFormat: z.enum(["24h", "12h"]).optional(),
+  timeFormat: z.enum(["24h"]).optional(),
   ipRestrictionEnabled: z.boolean().optional(),
   ipWhitelist: z.string().max(1000).optional(),
   postalCode: z.string().max(20).optional(),

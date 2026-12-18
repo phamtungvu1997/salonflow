@@ -79,6 +79,8 @@ test.describe("Video-Driven Settings Module Reconstruction (Slices 1–5 + Cross
     await page.getByTestId("new-user-firstname").fill("Claudia");
     await page.getByTestId("new-user-lastname").fill("Bergmann");
     await page.getByTestId("new-user-email").fill(uniqueUserEmail);
+    await page.getByTestId("new-user-password").fill("Leitung!2026");
+    await page.getByTestId("new-user-password-repeat").fill("Leitung!2026");
     await page.getByTestId("new-user-role-manager").check();
 
     await page.screenshot({

@@ -46,7 +46,8 @@ export function codeStillValid(code: DiscountCodeRule, onDate: string): boolean 
   if (!code.enabled) return false;
   if (code.validFrom && onDate < code.validFrom.slice(0, 10)) return false;
   if (code.limitTotalUses && code.usedCount >= 1) return false;
-  if (code.expirationMode === "never" || code.expirationMode === "date") return true;
+  if (code.expirationMode === "never") return true;
+  if (code.expirationMode === "date") return false;
   const [year, month, day] = code.validFrom.slice(0, 10).split("-").map(Number);
   const expires = new Date(Date.UTC(year, month - 1, day));
   expires.setUTCMonth(expires.getUTCMonth() + (code.expirationMode === "1_month" ? 1 : 3));
@@ -137,13 +138,22 @@ export async function quoteOnlineServicePrice(
       expiration_mode: DiscountCodeRule["expirationMode"];
       limit_total_uses: boolean;
       used_count: number;
+      one_time_per_customer: boolean;
+      specific_services_only: boolean;
     }[]>`
       SELECT id, percentage, enabled, valid_from::text AS valid_from, expiration_mode,
-             limit_total_uses, used_count
+             limit_total_uses, used_count, one_time_per_customer, specific_services_only
       FROM discount_codes
       WHERE salon_id = ${input.salonId} AND upper(code) = upper(${rawCode})
       LIMIT 1
     `;
+    if (row && (row.one_time_per_customer || row.specific_services_only)) {
+      throw new BookingError(
+        422,
+        "discount_code",
+        "Dieser Rabattcode ist noch nicht einlösbar. Einmal-Codes und Leistungsfilter fehlen in der Preisprüfung.",
+      );
+    }
     if (!row || !codeStillValid(
       {
         percentage: row.percentage,

@@ -27,6 +27,7 @@ import { EditCustomerInlineModal } from "@/features/calendar/appointment-modal/e
 import { ListboxField } from "@/features/calendar/appointment-modal/listbox-field";
 import type { ModalService } from "@/features/calendar/appointment-modal/types";
 import { formatLongDate, formatPrice, minutesLabel, toMinute } from "@/features/calendar/calendar-date";
+import { LoyaltyControls } from "@/features/loyalty/loyalty-controls";
 import { cn } from "@/lib/utils";
 
 export type CalendarAppointmentDetail = {
@@ -45,8 +46,18 @@ export type CalendarAppointmentDetail = {
   endMinute: number;
   version: number;
   status?: string;
+  source?: string;
+  noShowCount?: number;
   bookingGroupId?: string | null;
   groupGuestCount?: number | null;
+  technicianPreference?: "requested" | "any";
+  formulaNotes?: string | null;
+  loyaltyStamps?: number;
+  loyaltyStampsRequired?: number;
+  loyaltyAttachedCents?: number | null;
+  loyaltyRewardAvailable?: boolean;
+  loyaltyPaperMigrationAvailable?: boolean;
+  loyaltyRewardAmountCents?: number;
 };
 
 export type CalendarStaffMember = {
@@ -83,6 +94,8 @@ export function AppointmentDetailPopover({
   onUpdated,
   onCancelled,
   onError,
+  onRefresh,
+  onRebookWeeks,
 }: {
   appointment: CalendarAppointmentDetail;
   salonId?: string;
@@ -94,6 +107,8 @@ export function AppointmentDetailPopover({
   onUpdated: (msg: string) => Promise<void>;
   onCancelled: () => Promise<void>;
   onError: (msg: string) => void;
+  onRefresh?: () => Promise<void>;
+  onRebookWeeks?: (weeks: 2 | 3 | 4) => void;
 }) {
   const [detailViewOpen, setDetailViewOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -728,7 +743,7 @@ export function AppointmentDetailPopover({
         data-testid="appointment-dialog"
         onMouseDown={(event) => event.stopPropagation()}
         style={{ top, left }}
-        className="fixed z-50 w-[340px] rounded-xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_36px_rgba(15,23,42,0.18)]"
+        className="fixed z-50 max-h-[85vh] w-[360px] overflow-y-auto rounded-xl border border-[#e6e8ee] bg-white p-4 shadow-[0_12px_36px_rgba(15,23,42,0.18)]"
       >
         {/* Header: Customer Name + Link + Phone + Retention Badge + Close X (matching frame_030.png) */}
         <div className="flex items-start justify-between gap-2">
@@ -793,6 +808,27 @@ export function AppointmentDetailPopover({
             <Tag className="h-3.5 w-3.5 shrink-0 text-[#6d7480]" />
             <span>{formatPrice(priceCents)}</span>
           </div>
+          {appointment.customerId ? (
+            <LoyaltyControls
+              salonId={salonId}
+              customerId={appointment.customerId}
+              appointmentId={appointment.id}
+              version={appointment.version}
+              status={appointment.status}
+              catalogCents={priceCents}
+              initial={{
+                currentStamps: appointment.loyaltyStamps ?? 0,
+                stampsRequired: appointment.loyaltyStampsRequired ?? 5,
+                rewardAvailable: Boolean(appointment.loyaltyRewardAvailable),
+                rewardAmountCents: appointment.loyaltyRewardAmountCents ?? 500,
+                attachedCents: appointment.loyaltyAttachedCents ?? null,
+                paperMigrationAvailable: Boolean(appointment.loyaltyPaperMigrationAvailable),
+              }}
+              onChanged={onRefresh}
+              onError={onError}
+              onRebookWeeks={onRebookWeeks}
+            />
+          ) : null}
           {appointment.bookingGroupId ? (
             <p
               data-testid="appointment-group-hint"

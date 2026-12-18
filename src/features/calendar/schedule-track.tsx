@@ -1,7 +1,8 @@
 "use client";
 
 import { memo, useMemo, type PointerEvent } from "react";
-import { Lock } from "lucide-react";
+import { Lock, Pin } from "lucide-react";
+import { rewardAttachedLabel } from "@/lib/loyalty-format";
 import type { CalendarAppointmentDetail } from "./appointment-detail-popover";
 import { minutesLabel } from "./calendar-date";
 import {
@@ -94,6 +95,24 @@ export const ScheduleTrack = memo(function ScheduleTrack({
             )}>
             <span className="max-w-full shrink-0 truncate text-[10px] font-medium">{range}</span>
             <strong className="max-w-full shrink-0 truncate">{item.customerName}</strong>
+            {item.source ? (
+              <span className="w-fit shrink-0 rounded-sm bg-white/70 px-1 text-[10px] font-semibold">
+                {item.source === "treatwell" ? "Treatwell" : item.source === "online" ? "Online" : item.source === "walk-in" ? "Walk-in" : "Desk"}
+              </span>
+            ) : null}
+            {(item.noShowCount ?? 0) > 0 ? (
+              <span className="text-[10px] font-semibold">⚠️ {item.noShowCount}x Nicht erschienen</span>
+            ) : null}
+            {item.technicianPreference === "requested" ? (
+              <span data-testid={`appointment-requested-${item.id}`} className="inline-flex items-center gap-0.5 text-[10px] font-semibold">
+                <Pin className="h-3 w-3" aria-hidden /> Wunsch
+              </span>
+            ) : null}
+            {item.loyaltyAttachedCents ? (
+              <span data-testid={`appointment-loyalty-badge-${item.id}`} className="max-w-full truncate text-[10px] font-semibold">
+                {rewardAttachedLabel(item.loyaltyAttachedCents)}
+              </span>
+            ) : null}
             {item.bookingGroupId && (
               <span data-testid={`appointment-group-badge-${item.id}`} className="w-fit shrink-0 rounded-sm bg-white/70 px-1 text-[10px] font-semibold">
                 Gruppe{item.groupGuestCount ? ` · ${item.groupGuestCount}` : ""}

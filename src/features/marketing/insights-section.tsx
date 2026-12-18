@@ -74,8 +74,6 @@ export function MarketingInsightsSection({
     totalBookings > 0
       ? Math.min(100, Math.round((insights.totalDiscountCodeUses / totalBookings) * 100))
       : 0;
-  const dynamicRuleShare =
-    insights.activePriceChangeRulesCount > 0 ? Math.min(100, insights.activePriceChangeRulesCount * 14) : 0;
   const lastMinuteShare = marketingSettings.lastMinuteEnabled ? marketingSettings.lastMinutePercent : 0;
 
   return (
@@ -161,6 +159,9 @@ export function MarketingInsightsSection({
                 {totalBookings}
               </p>
               <p className="text-xs text-slate-500">Gesamte aktive Buchungen im Salon</p>
+              <p className="mt-2 text-xs text-slate-600" data-testid="insights-source-breakdown">
+                Online {insights.onlineBookings ?? 0} · Treatwell {insights.treatwellBookings ?? 0} · Walk-in {insights.walkInBookings ?? 0} · Nicht erschienen {insights.noShows ?? 0}
+              </p>
             </div>
 
             <div className="grid gap-3 pt-2 sm:grid-cols-2">
@@ -186,7 +187,7 @@ export function MarketingInsightsSection({
                 }
               />
               <DonutMetric
-                percentage={dynamicRuleShare}
+    percentage={insights.activePriceChangeRulesCount > 0 ? 100 : 0}
                 label="Dynamische Preisfenster"
                 sublabel={`${insights.activePriceChangeRulesCount} Regeln im Kalender`}
               />

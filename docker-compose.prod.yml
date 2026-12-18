@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: salonflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: salonflow
+    volumes:
+      - salonflow_pg:/var/lib/postgresql/data
+    restart: unless-stopped
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://salonflow:${POSTGRES_PASSWORD}@postgres:5432/salonflow
+      ENABLE_LIVE_NOTIFICATIONS: "false"
+      SALONFLOW_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - postgres
+    restart: unless-stopped
+volumes:
+  salonflow_pg:

@@ -83,6 +83,7 @@ type GroupConfirmationGuest = {
   end: string;
   durationMinutes: number;
   priceCents: number;
+  loyaltyLabel?: string | null;
 };
 
 type ConfirmationResult = {
@@ -98,6 +99,8 @@ type ConfirmationResult = {
   end: string;
   durationMinutes: number;
   priceCents: number;
+  loyaltyLabel?: string | null;
+  loyaltyPassPath?: string | null;
   bookingGroupId?: string;
   discountPercent?: number;
   totalPriceCents?: number;
@@ -675,6 +678,17 @@ export function PublicBookingApp({
               </span>
             </div>
           ) : null}
+          {confirmation.loyaltyLabel ? (
+            <p className="pt-1 text-[11px] font-medium text-emerald-800" data-testid="public-loyalty-progress">
+              {confirmation.loyaltyLabel}
+              {confirmation.loyaltyPassPath ? (
+                <>
+                  {" "}
+                  <a className="underline" href={confirmation.loyaltyPassPath}>Stempelkarte</a>
+                </>
+              ) : null}
+            </p>
+          ) : null}
           {confirmation.discountPercent ? (
             <p className="pt-1 text-[11px] font-medium text-emerald-800">
               Gruppenrabatt −{confirmation.discountPercent}% angewendet
@@ -699,6 +713,7 @@ export function PublicBookingApp({
                 <p className="text-slate-600">
                   {formatDateDe(guest.date)} · {guest.start}–{guest.end} Uhr
                   {rules.showPrice ? ` · ${formatPriceDe(guest.priceCents)}` : ""}
+                  {guest.loyaltyLabel ? ` · ${guest.loyaltyLabel}` : ""}
                 </p>
               </li>
             ))}

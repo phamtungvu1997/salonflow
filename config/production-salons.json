@@ -1,0 +1,23 @@
+{
+  "timezone": "Europe/Berlin",
+  "salons": [
+    {
+      "id": "salon_jeannie",
+      "name": "Jeannie Nagelstudio",
+      "city": "Hamburg",
+      "bundesland": "DE-HH"
+    },
+    {
+      "id": "salon_juliet",
+      "name": "Juliet – Salon de Beauté",
+      "city": "Hamburg",
+      "bundesland": "DE-HH"
+    },
+    {
+      "id": "salon_heide",
+      "name": "Heide",
+      "city": "Heide",
+      "bundesland": "DE-SH"
+    }
+  ]
+}

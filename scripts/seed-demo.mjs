@@ -1,5 +1,8 @@
 import postgres from "postgres";
 import { databaseUrl, startLocalPostgres } from "./postgres-local.mjs";
+import { assertSyntheticSeedAllowed } from "./production-guard.mjs";
+
+assertSyntheticSeedAllowed();
 
 const remote = process.env.REMOTE_DATABASE === "1" && process.env.DATABASE_URL;
 if (!remote) await startLocalPostgres();
@@ -66,6 +69,7 @@ await sql`
   VALUES ('user_reception', 'empfang@salonflow.local', 'Mitarbeiter Empfang', 'active', 'dev:SalonFlow!2026')
   ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, status = 'active'
 `;
+await sql`UPDATE users SET synthetic = true WHERE id = 'user_reception'`;
 await sql`
   INSERT INTO user_salon_roles (user_id, salon_id, role)
   VALUES ('user_reception', ${salonId}, 'receptionist')

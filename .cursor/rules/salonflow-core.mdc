@@ -1,0 +1,22 @@
+---
+description: SalonFlow core boundaries for scheduling, loyalty, and payments
+alwaysApply: true
+---
+
+# SalonFlow core
+
+This file restates the loyalty permission already defined in `.cursor/rules/salonflow-architecture.mdc`. That constitution wins if the two files differ. There is one scheduling engine and one stamp ledger.
+
+SalonFlow is the reception calendar and booking engine for Jeannie, Juliet, and Heide. It is not a cash register.
+
+## Allowed loyalty
+
+Visit-based stamp cards are in scope. `loyalty_cards`, `loyalty_ledger`, and `loyalty_rewards` record completed eligible visits and an informational 5,00 € Treue-Bonus. Reception deducts that amount at the physical till. SalonFlow only shows the estimated price.
+
+Mutations of those three tables go through `src/server/loyalty.ts`, called from the scheduling transaction in `src/server/booking.ts`. API routes must not insert them.
+
+## Still forbidden
+
+Monetary top-ups, gift-card balances, prepaid wallets, card payments, deposits, invoices, inventory, and payroll stay out. Do not add Stripe, SumUp, Adyen, Mollie, PayPal, TSE, KassenSichV, or DATEV.
+
+Appointment, hold, and resource-allocation writes stay on the scheduling engine. Do not count rows and then insert. Capacity, including a Pediküre chair that allows two overlapping bookings, is enforced in PostgreSQL inside the same transaction.

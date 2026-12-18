@@ -1,7 +1,8 @@
 "use client";
 
 import type { ComponentProps, RefObject } from "react";
-import { minutesLabel } from "./calendar-date";
+import { isoWeekdayFromDate, minutesLabel } from "./calendar-date";
+import { utilizationLabel } from "./calendar-schedule";
 import type { DragTargetProposal, classifyDropAvailability } from "./calendar-drag-geometry";
 import type { CalendarAppointmentDetail } from "./appointment-detail-popover";
 import type { ScheduleColumn } from "./calendar-schedule";
@@ -69,6 +70,9 @@ export function ScheduleGrid({
                 {member.displayName.split(" ").map((part) => part[0]).join("").slice(0, 2)}
               </span>
               <span className="truncate">{member.displayName}</span>
+              {member.otherSalonName ? (
+                <span className="truncate text-[10px] font-medium text-[#8d1b12]">auch {member.otherSalonName}</span>
+              ) : null}
               {focusId === member.id && <span className="text-[11px] text-muted-foreground">· Alle anzeigen</span>}
             </button>
           );
@@ -82,7 +86,17 @@ export function ScheduleGrid({
             <button key={key} data-testid={`schedule-count-${key}`} type="button" title="Tagesliste öffnen"
               onClick={() => onList(date)} className={cn(label, "hover:underline")}>{text}</button>
           ) : (
-            <span key={key} data-testid={`schedule-count-${key}`} className={cn(label, "leading-6")}>{text}</span>
+            <span key={key} data-testid={`schedule-count-${key}`} className={cn(label, "leading-tight")}>
+              {text}
+              <span className="block text-[10px] font-normal">
+                {utilizationLabel(
+                  (columns.find((column) => column.key === key)?.team[0]?.shifts ?? [])
+                    .filter((shift) => shift.isoWeekday === isoWeekdayFromDate(date))
+                    .reduce((sum, shift) => sum + shift.endMinute - shift.startMinute, 0),
+                  appointments.reduce((sum, item) => sum + Math.max(0, item.endMinute - item.startMinute), 0),
+                )}
+              </span>
+            </span>
           );
         })}
         <div className="sticky left-0 z-10 bg-card">

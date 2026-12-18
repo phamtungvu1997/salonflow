@@ -14,13 +14,13 @@ import {
   Pencil,
   Share2,
   Star,
-  Ticket,
   Trash2,
   UserPlus,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api } from "@/features/booking/api";
+import { LoyaltyProfileCard } from "@/features/loyalty/loyalty-controls";
 import { formatPrice } from "@/features/calendar/calendar-date";
 import {
   CustomerAppointmentRecord,
@@ -815,7 +815,10 @@ export function CustomerProfileView({
       ) : null}
 
       {/* TABS: SALES / REPORTS / FORMS / LOYALTY / PREPAID / FEEDBACK (Matching Video Empty States 00:24 - 00:40) */}
-      {["sales", "reports", "forms", "loyalty", "prepaid", "feedback"].includes(activeTab) ? (
+      {activeTab === "loyalty" ? (
+        <LoyaltyProfileCard salonId={salonId} customerId={currentCustomer.id} />
+      ) : null}
+      {["sales", "reports", "forms", "prepaid", "feedback"].includes(activeTab) ? (
         <div
           data-testid={`profile-empty-${activeTab}`}
           className="flex flex-col items-center justify-center rounded-xl border border-[#e2e5ea] bg-white px-6 py-16 text-center shadow-xs"
@@ -824,7 +827,6 @@ export function CustomerProfileView({
             {activeTab === "sales" ? <CreditCard className="h-8 w-8" /> : null}
             {activeTab === "reports" ? <FileSpreadsheet className="h-8 w-8" /> : null}
             {activeTab === "forms" ? <FileText className="h-8 w-8" /> : null}
-            {activeTab === "loyalty" ? <Ticket className="h-8 w-8" /> : null}
             {activeTab === "prepaid" ? <CreditCard className="h-8 w-8" /> : null}
             {activeTab === "feedback" ? <Star className="h-8 w-8" /> : null}
           </div>
@@ -832,7 +834,6 @@ export function CustomerProfileView({
             {activeTab === "sales" && "Noch keine Verkäufe für diese Kundin"}
             {activeTab === "reports" && "Noch keine Behandlungsberichte gespeichert"}
             {activeTab === "forms" && "Noch keine Formulare für diese Kundin gespeichert"}
-            {activeTab === "loyalty" && "Kundenbindung mit Treuepunkten stärken"}
             {activeTab === "prepaid" && "Noch keine Guthabenkarten für diese Kundin"}
             {activeTab === "feedback" && "Noch keine Bewertungen von dieser Kundin"}
           </h3>
@@ -843,8 +844,6 @@ export function CustomerProfileView({
               "Behandlungsdokumentation und Berichte folgen in einem späteren Meilenstein. Nutze aktuell das Notizen-Feld in der Übersicht."}
             {activeTab === "forms" &&
               "Strukturierte Anamnese- und Beratungsformulare folgen in einem späteren Meilenstein."}
-            {activeTab === "loyalty" &&
-              "Treuepunkte-Programme sind in SalonFlow V1 deaktiviert. Alle Termin- und Stornozähler findest du in der Übersicht."}
             {activeTab === "prepaid" &&
               "Guthabenkarten und Gutschein-Abrechnung sind gemäß V1-Scope (kein POS) zurückgestellt."}
             {activeTab === "feedback" &&

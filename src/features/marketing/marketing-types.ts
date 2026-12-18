@@ -21,6 +21,10 @@ export interface MarketingSettingsRecord {
 export interface MarketingInsightsMetrics {
   totalBookings: number;
   repeatCustomerBookings: number;
+  noShows?: number;
+  treatwellBookings?: number;
+  onlineBookings?: number;
+  walkInBookings?: number;
   totalDiscountCodeUses: number;
   activeDiscountCodesCount: number;
   activePriceChangeRulesCount: number;

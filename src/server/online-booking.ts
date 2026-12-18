@@ -9,7 +9,11 @@ import {
   GROUP_DISCOUNT_PERCENT,
 } from "./booking";
 import { quoteOnlineServicePrice } from "./marketing-price";
+import { hasMicroGap } from "./gap-filler";
+import { isPublicHolidayClosed } from "./holidays";
 import type { Db } from "./db";
+import { readLoyaltySnapshot } from "./loyalty";
+import { rewardAttachedLabel, rewardReadyLabel, stampProgressLabel } from "@/lib/loyalty-format";
 import { recordOutbox } from "./outbox";
 import {
   APP_TIME_ZONE,
@@ -683,6 +687,14 @@ export async function computePublicAvailableSlots(
       "Diese Leistung ist über diesen Buchungslink nicht buchbar.",
     );
   }
+  if (await isPublicHolidayClosed(sql, link.salonId, input.date)) {
+    return {
+      date: input.date,
+      intervalMinutes: rules.intervalMinutes,
+      durationMinutes: service.durationMinutes,
+      slots: [],
+    };
+  }
 
   let candidateStaff = staff.filter((st) => service.eligibleStaffIds.includes(st.id));
   if (input.staffId && input.staffId !== "any") {
@@ -818,17 +830,15 @@ export async function computePublicAvailableSlots(
 
       // Optional gap-prevention: prefer slots adjacent to shift bounds or an existing allocation.
       if (rules.preventGaps) {
-        const memberAllocs = allocations.filter((al) => al.staff_id === member.id);
-        if (memberAllocs.length > 0) {
-          const touchesShiftEdge = memberShifts.some(
-            (sh) => startMin === sh.start_minute || endMin === sh.end_minute,
-          );
-          const touchesAllocation = memberAllocs.some((al) => {
-            const alStart = minutesOfDay(al.start_at);
-            const alEnd = minutesOfDay(al.end_at);
-            return startMin === alEnd || endMin === alStart;
-          });
-          if (!touchesShiftEdge && !touchesAllocation) continue;
+        const shift = memberShifts.find(
+          (sh) => startMin >= sh.start_minute && endMin <= sh.end_minute,
+        );
+        if (shift) {
+          const busy = allocations
+            .filter((al) => al.staff_id === member.id)
+            .map((al) => ({ start: minutesOfDay(al.start_at), end: minutesOfDay(al.end_at) }));
+          busy.push({ start: startMin, end: endMin });
+          if (hasMicroGap(shift.start_minute, shift.end_minute, busy, duration)) continue;
         }
       }
 
@@ -948,6 +958,8 @@ export async function submitPublicBooking(
   end: string;
   durationMinutes: number;
   priceCents: number;
+  loyaltyLabel?: string | null;
+  loyaltyPassPath?: string | null;
 }> {
   if (!input.privacyAccepted) {
     throw new BookingError(
@@ -1088,6 +1100,25 @@ export async function submitPublicBooking(
     `;
   }
 
+  const guard = await sql<{
+    no_show_count: number;
+    online_booking_blocked: boolean;
+    threshold: number;
+  }[]>`
+    SELECT c.no_show_count, c.online_booking_blocked, s.no_show_online_threshold AS threshold
+    FROM customers c
+    JOIN salons s ON s.id = c.home_salon_id
+    WHERE c.id = ${customerId}
+  `;
+  const blocked = guard[0];
+  if (blocked && (blocked.online_booking_blocked || blocked.no_show_count >= (blocked.threshold ?? 2))) {
+    throw new BookingError(
+      403,
+      "online_blocked",
+      "Bitte rufen Sie den Salon direkt an, um einen Termin zu vereinbaren.",
+    );
+  }
+
   // Pick a valid salon actor for audit foreign key.
   const actorRows = await sql<{ user_id: string }[]>`
     SELECT user_id FROM user_salon_roles
@@ -1105,6 +1136,10 @@ export async function submitPublicBooking(
     discountCode: input.discountCode,
   });
   const priceNote = quoted.labels.length ? ` [${quoted.labels.join(", ")}]` : "";
+
+  if (await isPublicHolidayClosed(sql, link.salonId, input.date)) {
+    throw new BookingError(422, "holiday", "An diesem Feiertag ist die Online-Buchung geschlossen.");
+  }
 
   // Booking request mode: store explicit pending request without claiming a confirmed slot.
   if (rules.bookingOption === "requests") {
@@ -1143,6 +1178,7 @@ export async function submitPublicBooking(
       end: matchingSlot.end,
       durationMinutes: service.durationMinutes,
       priceCents: quoted.priceCents,
+      ...(await publicLoyaltyHint(sql, link.salonId, customerId)),
     };
   }
 
@@ -1170,6 +1206,7 @@ export async function submitPublicBooking(
     notes: combinedNotes,
     idempotencyKey: input.idempotencyKey,
     priceCentsOverride: quoted.priceCents,
+    source: "online",
   });
 
   const apptId = created.appointmentId ?? "";
@@ -1186,6 +1223,21 @@ export async function submitPublicBooking(
     end: matchingSlot.end,
     durationMinutes: service.durationMinutes,
     priceCents: quoted.priceCents,
+    ...(await publicLoyaltyHint(sql, link.salonId, customerId)),
+  };
+}
+
+async function publicLoyaltyHint(sql: Db, salonId: string, customerId: string | null | undefined) {
+  if (!customerId) return { loyaltyLabel: null, loyaltyPassPath: null };
+  const snap = await readLoyaltySnapshot(sql, salonId, customerId);
+  const loyaltyLabel = snap.attachedCents
+    ? rewardAttachedLabel(snap.attachedCents)
+    : snap.rewardAvailable
+      ? rewardReadyLabel(snap.rewardAmountCents)
+      : stampProgressLabel(snap.currentStamps, snap.stampsRequired);
+  return {
+    loyaltyLabel,
+    loyaltyPassPath: snap.publicPassToken ? `/karte/${snap.publicPassToken}` : null,
   };
 }
 
@@ -1383,6 +1435,12 @@ export async function submitPublicGroupBooking(
     `;
   }
 
+  for (const guest of prepared) {
+    if (await isPublicHolidayClosed(sql, link.salonId, guest.date)) {
+      throw new BookingError(422, "holiday", "An diesem Feiertag ist die Online-Buchung geschlossen.");
+    }
+  }
+
   const group = await createGroupAppointment(sql, actorUserId, {
     salonId: link.salonId,
     source: "online",
@@ -1408,7 +1466,7 @@ export async function submitPublicGroupBooking(
     referenceCode: `SFG-${group.bookingGroupId.slice(-6).toUpperCase()}`,
     salonName: rules.salonName,
     totalPriceCents: prepared.reduce((sum, guest) => sum + guest.priceCents, 0),
-    guests: prepared.map((guest, index) => ({
+    guests: await Promise.all(prepared.map(async (guest, index) => ({
       appointmentId: group.appointmentIds[index] ?? null,
       displayName: guest.displayName,
       serviceName: guest.serviceName,
@@ -1418,7 +1476,8 @@ export async function submitPublicGroupBooking(
       end: guest.end,
       durationMinutes: guest.durationMinutes,
       priceCents: guest.priceCents,
-    })),
+      ...(await publicLoyaltyHint(sql, link.salonId, guest.customerId)),
+    }))),
   };
 }
 

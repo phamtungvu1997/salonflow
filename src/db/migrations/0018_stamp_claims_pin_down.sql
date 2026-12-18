@@ -1,0 +1,13 @@
+DROP TRIGGER IF EXISTS loyalty_ledger_append_only ON loyalty_ledger;
+DROP FUNCTION IF EXISTS loyalty_ledger_append_only();
+DROP TABLE IF EXISTS loyalty_daily_stamp_claims;
+DROP INDEX IF EXISTS staff_salon_assignments_pair_uidx;
+DROP INDEX IF EXISTS appointments_salon_id_uidx;
+DROP INDEX IF EXISTS appointments_public_manage_token_uidx;
+ALTER TABLE appointments DROP COLUMN IF EXISTS public_manage_token;
+ALTER TABLE appointments DROP COLUMN IF EXISTS effective_end_at;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_pin_failed_attempts_check;
+ALTER TABLE users DROP COLUMN IF EXISTS pin_locked_until;
+ALTER TABLE users DROP COLUMN IF EXISTS pin_failed_attempts;
+ALTER TABLE users DROP COLUMN IF EXISTS pin_hash;
+DROP FUNCTION IF EXISTS berlin_date(timestamptz);

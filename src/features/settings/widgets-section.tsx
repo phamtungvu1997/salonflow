@@ -91,39 +91,26 @@ export function WidgetsSection({
         </Card>
       ) : null}
       {section === "loyalty" ? (
-        <Card title="Treuepunkte" text="Punkte entstehen, wenn ein Termin auf „Erledigt“ gesetzt wird. Kein Produktverkauf.">
-          {(
-            [
-              ["off", "Keine Punkte"],
-              ["spend", "1 Punkt je ausgegebenem Betrag"],
-              ["service", "1 Punkt je erledigtem Termin"],
-            ] as const
-          ).map(([mode, label]) => (
-            <label key={mode} className="flex items-center gap-2 text-sm">
-              <input
-                type="radio"
-                checked={bundle.loyalty.mode === mode}
-                onChange={() => setBundle({ ...bundle, loyalty: { ...bundle.loyalty, mode } })}
-              />
-              {label}
-            </label>
-          ))}
-          {bundle.loyalty.mode === "spend" ? (
-            <label className="text-sm">
-              Euro je Punkt
-              <input
-                type="number"
-                value={bundle.loyalty.eurosPerPoint}
-                onChange={(event) =>
-                  setBundle({
-                    ...bundle,
-                    loyalty: { ...bundle.loyalty, eurosPerPoint: Number(event.target.value) },
-                  })
-                }
-                className="ml-2 w-20 rounded-md border px-2 py-1"
-              />
-            </label>
-          ) : null}
+        <Card
+          title="Treuekarte"
+          text="Fünf erledigte Besuchstage lösen einen Hinweis auf 5,00 € Treue-Bonus aus. Der Betrag wird an der Kasse abgezogen. SalonFlow zieht kein Geld ein."
+        >
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="radio"
+              checked={bundle.loyalty.mode === "off"}
+              onChange={() => setBundle({ ...bundle, loyalty: { ...bundle.loyalty, mode: "off" } })}
+            />
+            Treuekarte aus
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="radio"
+              checked={bundle.loyalty.mode !== "off"}
+              onChange={() => setBundle({ ...bundle, loyalty: { ...bundle.loyalty, mode: "service" } })}
+            />
+            5 Besuche → 5,00 € Treue-Bonus
+          </label>
           <Save onClick={() => void save({ loyalty: bundle.loyalty })} />
         </Card>
       ) : null}

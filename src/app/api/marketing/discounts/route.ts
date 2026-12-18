@@ -16,7 +16,7 @@ const createDiscountSchema = z.object({
   discountType: z.enum(["special_events", "holidays", "new_customers", "other"]).default("holidays"),
   percentage: z.number().int().min(1).max(90),
   validFrom: z.string().optional(),
-  expirationMode: z.enum(["never", "1_month", "3_months", "date"]).default("never"),
+  expirationMode: z.enum(["never", "1_month", "3_months"]).default("never"),
   oneTimePerCustomer: z.boolean().optional(),
   limitTotalUses: z.boolean().optional(),
   specificServicesOnly: z.boolean().optional(),
@@ -49,7 +49,12 @@ export async function POST(request: Request) {
 
     const sql = getSql();
     const id = `dcode_${crypto.randomUUID()}`;
-    const validFrom = body.validFrom || "2026-11-09";
+    const validFrom = body.validFrom || new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Berlin",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
 
     const [created] = await sql`
       INSERT INTO discount_codes (

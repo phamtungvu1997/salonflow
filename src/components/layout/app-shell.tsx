@@ -2,6 +2,8 @@
 
 import { LogOut, Menu, Moon, Search, Sun } from "lucide-react";
 import { usePathname } from "next/navigation";
+
+import { clearDeskCache } from "@/features/calendar/offline-day-cache";
 import { useEffect, useState } from "react";
 
 import { CommandPalette } from "@/features/search/command-palette";
@@ -22,7 +24,9 @@ function isPublicBookingPath(pathname: string | null): boolean {
     pathname.startsWith("/b/") ||
     pathname === "/embed" ||
     pathname.startsWith("/embed/") ||
-    pathname.startsWith("/widget/")
+    pathname.startsWith("/widget/") ||
+    pathname === "/karte" ||
+    pathname.startsWith("/karte/")
   );
 }
 
@@ -40,6 +44,7 @@ function AppShellInner({ children }: AppShellProps) {
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("logout");
+      await clearDeskCache();
       const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("salonflow-login") : null;
       channel?.postMessage("logout");
       channel?.close();
@@ -162,7 +167,7 @@ function AppShellInner({ children }: AppShellProps) {
               title={`${userName} abmelden`}
               disabled={logoutState === "pending"}
               onClick={signOut}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-2 text-xs hover:bg-muted"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border px-3 text-xs hover:bg-muted"
             >
               <LogOut aria-hidden className="size-4" /><span className="hidden lg:inline">Abmelden</span>
             </button>

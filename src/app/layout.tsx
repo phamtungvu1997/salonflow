@@ -37,7 +37,7 @@ export default function RootLayout({
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "try{if(localStorage.getItem('salonflow-theme')==='dim')document.documentElement.classList.add('dark')}catch(e){}",
+              "try{var theme=localStorage.getItem('salonflow-theme');if(theme==='dim')document.documentElement.classList.add('dark')}catch(e){theme=null}",
           }}
         />
       </head>

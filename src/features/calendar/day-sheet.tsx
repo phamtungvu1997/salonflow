@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, api } from "@/features/booking/api";
 import { berlinToday, formatLongDate, minutesLabel } from "@/features/calendar/calendar-date";
+import { estimatedPriceLabel, rewardAttachedLabel } from "@/lib/loyalty-format";
 import { useSalon } from "@/features/salons/salon-context";
 
 const statusLabels: Record<string, string> = {
@@ -27,6 +28,8 @@ type SheetAppointment = {
   startMinute: number;
   endMinute: number;
   status?: string;
+  priceCents?: number;
+  loyaltyAttachedCents?: number | null;
 };
 
 export function DaySheet() {
@@ -105,6 +108,21 @@ export function DaySheet() {
           </label>
           <Button
             type="button"
+            className="no-print h-11"
+            data-testid="day-sheet-complete-open"
+            onClick={() => {
+              const salon = activeSalon?.id;
+              if (!salon) return;
+              void api<{ completed: number }>("/api/appointments/complete-day", {
+                method: "POST",
+                body: JSON.stringify({ salonId: salon, date }),
+              }).then(() => setAttempt((value) => value + 1));
+            }}
+          >
+            Offene Besuche abschließen
+          </Button>
+          <Button
+            type="button"
             className="no-print"
             data-testid="day-sheet-print"
             onClick={() => window.print()}
@@ -140,6 +158,7 @@ export function DaySheet() {
                 <th scope="col" className="py-2 pr-3 font-medium">Kunde</th>
                 <th scope="col" className="py-2 pr-3 font-medium">Leistung</th>
                 <th scope="col" className="py-2 pr-3 font-medium">Mitarbeiter</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Hinweis</th>
                 <th scope="col" className="py-2 font-medium">Status</th>
               </tr>
             </thead>
@@ -152,6 +171,16 @@ export function DaySheet() {
                   <td className="py-1.5 pr-3">{row.customerName}</td>
                   <td className="py-1.5 pr-3">{row.serviceName}</td>
                   <td className="py-1.5 pr-3">{staffNames.get(row.staffId) ?? "—"}</td>
+                  <td className="py-1.5 pr-3" data-testid={`day-sheet-loyalty-${row.id}`}>
+                    {row.loyaltyAttachedCents ? (
+                      <>
+                        <div>{rewardAttachedLabel(row.loyaltyAttachedCents)}</div>
+                        {row.priceCents ? (
+                          <div>{estimatedPriceLabel(row.priceCents, row.loyaltyAttachedCents)}</div>
+                        ) : null}
+                      </>
+                    ) : "—"}
+                  </td>
                   <td className="py-1.5">{statusLabels[row.status ?? "booked"] ?? "Termin"}</td>
                 </tr>
               ))}

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { assertSalon, requireUser } from "@/server/auth";
+import { assertSalon, canManageSalon, requireUser } from "@/server/auth";
 import { createAppointment } from "@/server/booking";
 import { getSql } from "@/server/db";
 import { apiError } from "@/server/http";
@@ -16,6 +16,7 @@ const createSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   idempotencyKey: z.string().min(8).max(80).optional(),
   resourceId: z.string().min(1).optional(),
+  technicianPreference: z.enum(["requested", "any"]).optional(),
 });
 
 export async function POST(request: Request) {
@@ -24,6 +25,9 @@ export async function POST(request: Request) {
     const parsed = createSchema.safeParse(await request.json());
     if (!parsed.success) throw new BookingError(422, "invalid", "Buchungsdaten unvollständig.");
     assertSalon(user, parsed.data.salonId);
+    if (!canManageSalon(user, parsed.data.salonId)) {
+      throw new BookingError(403, "forbidden", "Diese Rolle darf keine Termine anlegen.");
+    }
     const result = await createAppointment(getSql(), user.id, parsed.data);
     return Response.json(result, { status: result.reused ? 200 : 201 });
   } catch (error) {

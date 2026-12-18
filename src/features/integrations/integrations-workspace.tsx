@@ -96,7 +96,7 @@ export function IntegrationsWorkspace({ embedded = false }: { embedded?: boolean
               </div>
             </div>
             <span className="rounded-md border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground">
-              Kein Live-Versand
+              Nicht verbunden
             </span>
           </div>
         </header>
@@ -128,9 +128,9 @@ export function IntegrationsWorkspace({ embedded = false }: { embedded?: boolean
                 <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
                   <div>
                     <p className="text-xs font-medium text-foreground">
-                      {channel.simulatorSupported ? "Simulator" : "Nicht verfügbar"}
+                      {channel.simulatorSupported ? "Sandbox" : "Nicht verbunden"}
                     </p>
-                    <p className="text-[11px] text-muted-foreground">Live-Versand gesperrt</p>
+                    <p className="text-[11px] text-muted-foreground">Nicht verbunden</p>
                   </div>
                   <button
                     type="button"

@@ -1,6 +1,9 @@
 import { randomBytes, scryptSync } from "node:crypto";
 import postgres from "postgres";
 import { databaseUrl, startLocalPostgres } from "./postgres-local.mjs";
+import { assertSyntheticSeedAllowed } from "./production-guard.mjs";
+
+assertSyntheticSeedAllowed();
 
 function hashPassword(password) {
   const salt = randomBytes(16).toString("hex");
@@ -46,5 +49,10 @@ for (const [id, email, displayName, role, salonIds] of users) {
   }
 }
 
+await sql`
+  UPDATE users
+  SET synthetic = true
+  WHERE id IN ('user_owner', 'user_jeannie', 'user_juliet')
+`;
 await sql.end();
 console.log("seeded synthetic salons and users");

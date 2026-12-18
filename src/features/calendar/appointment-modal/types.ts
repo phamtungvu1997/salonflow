@@ -5,6 +5,7 @@ export type ModalStaff = {
   displayName: string;
   color: string;
   shifts: ShiftWindow[];
+  otherSalonName?: string | null;
 };
 
 export type ModalService = {

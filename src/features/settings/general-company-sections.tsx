@@ -190,7 +190,7 @@ export function GeneralSettingsSection({
   const [currency, setCurrency] = useState(settings.currency || "EUR");
   const [timeZone, setTimeZone] = useState(settings.timeZone || "Europe/Berlin");
   const [weekStart, setWeekStart] = useState<"monday" | "sunday">(settings.weekStart || "monday");
-  const [timeFormat, setTimeFormat] = useState<"24h" | "12h">(settings.timeFormat || "24h");
+  const [timeFormat, setTimeFormat] = useState<"24h">("24h");
   const [ipRestrictionEnabled, setIpRestrictionEnabled] = useState(Boolean(settings.ipRestrictionEnabled));
   const [ipWhitelist, setIpWhitelist] = useState(settings.ipWhitelist || "");
   const [saving, setSaving] = useState(false);
@@ -285,9 +285,9 @@ export function GeneralSettingsSection({
             onChange={(event) => setTimeZone(event.target.value)}
             className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900"
           >
-            <option value="Europe/Berlin">(GMT+01:00) Berlin</option>
-            <option value="Europe/Vienna">(GMT+01:00) Wien</option>
-            <option value="Europe/Zurich">(GMT+01:00) Zürich</option>
+            <option value="Europe/Berlin">Europa/Berlin</option>
+            <option value="Europe/Vienna">Europa/Wien</option>
+            <option value="Europe/Zurich">Europa/Zürich</option>
           </select>
         </div>
 
@@ -336,17 +336,6 @@ export function GeneralSettingsSection({
                 className="h-4 w-4 accent-[#f28b82]"
               />
               <span>13:15 (24-Stunden-Format)</span>
-            </label>
-            <label className="flex items-center gap-2.5 text-sm text-slate-800 cursor-pointer">
-              <input
-                type="radio"
-                name="timeFormat"
-                data-testid="general-timeformat-12h"
-                checked={timeFormat === "12h"}
-                onChange={() => setTimeFormat("12h")}
-                className="h-4 w-4 accent-[#f28b82]"
-              />
-              <span>1:15 PM (12-Stunden-Format)</span>
             </label>
           </div>
         </div>

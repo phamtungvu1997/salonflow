@@ -1,4 +1,5 @@
 import type { Db } from "@/server/db";
+import { setSalonLoyaltyEnabled } from "@/server/loyalty";
 
 export type VatRate = { id: string; name: string; percent: number; isDefault: boolean };
 export type LoyaltySettings = {
@@ -77,16 +78,6 @@ async function ensure(sql: Db) {
       created_at timestamptz NOT NULL DEFAULT now()
     )
   `;
-  await sql`
-    CREATE TABLE IF NOT EXISTS loyalty_ledger (
-      id text PRIMARY KEY,
-      salon_id text NOT NULL,
-      customer_id text NOT NULL,
-      appointment_id text,
-      points integer NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )
-  `;
 }
 
 function merge(payload: Partial<WidgetBundle> | null): WidgetBundle {
@@ -119,41 +110,25 @@ export async function saveWidgets(sql: Db, salonId: string, patch: Partial<Widge
      ON CONFLICT (salon_id) DO UPDATE SET payload = EXCLUDED.payload`,
     [salonId, json],
   );
+  if (patch.loyalty) {
+    await setSalonLoyaltyEnabled(sql, salonId, next.loyalty.mode !== "off");
+  }
   return next;
 }
 
+/** Visit stamps are awarded inside the booking transaction. This hook no longer writes a second ledger. */
 export async function awardLoyaltyForCompletion(
   sql: Db,
   input: { salonId: string; customerId: string; appointmentId: string; priceCents: number },
 ) {
-  try {
-    const settings = await loadWidgets(sql, input.salonId);
-    if (settings.loyalty.mode === "off") return;
-    const existing = await sql<{ id: string }[]>`
-      SELECT id FROM loyalty_ledger
-      WHERE appointment_id = ${input.appointmentId}
-      LIMIT 1
-    `;
-    if (existing[0]) return;
-    const points =
-      settings.loyalty.mode === "spend"
-        ? Math.floor(input.priceCents / 100 / Math.max(1, settings.loyalty.eurosPerPoint))
-        : 1;
-    if (points <= 0) return;
-    await sql`
-      INSERT INTO loyalty_ledger (id, salon_id, customer_id, appointment_id, points)
-      VALUES (${`loy_${crypto.randomUUID()}`}, ${input.salonId}, ${input.customerId}, ${input.appointmentId}, ${points})
-    `;
-  } catch (error) {
-    console.error("loyalty award skipped", error);
-  }
+  void sql;
+  void input;
 }
 
 export async function loyaltyBalance(sql: Db, salonId: string, customerId: string) {
-  await ensure(sql);
   const [row] = await sql<{ points: number }[]>`
-    SELECT COALESCE(sum(points), 0)::int AS points
-    FROM loyalty_ledger
+    SELECT COALESCE(current_stamps, 0)::int AS points
+    FROM loyalty_cards
     WHERE salon_id = ${salonId} AND customer_id = ${customerId}
   `;
   return row?.points ?? 0;

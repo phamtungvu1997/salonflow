@@ -43,6 +43,7 @@ export function AiReceptionistWorkspace() {
     SIMULATOR_CHANNELS.map((item) => item.id),
   );
   const [desk, setDesk] = useState<"overview" | "thread">("overview");
+  const [channelError, setChannelError] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("Was kostet Shellac?");
   const [fromEmail, setFromEmail] = useState("");
   const [emailSubject, setEmailSubject] = useState("Terminanfrage");
@@ -61,7 +62,13 @@ export function AiReceptionistWorkspace() {
     let cancelled = false;
     void fetch(`/api/integrations?salonId=${encodeURIComponent(salonId)}`)
       .then(async (response) => {
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (!cancelled) {
+            setEnabledChannels([]);
+            setChannelError("Kanäle konnten nicht geladen werden. Nicht verbunden.");
+          }
+          return;
+        }
         const body = (await response.json()) as {
           channels?: { id: SimulatorChannel; simulatorEnabled: boolean }[];
         };
@@ -72,10 +79,16 @@ export function AiReceptionistWorkspace() {
           .filter((id): id is SimulatorChannel =>
             SIMULATOR_CHANNELS.some((item) => item.id === id),
           );
+        setChannelError(null);
         setEnabledChannels(enabled);
         if (enabled.length > 0 && !enabled.includes(channel)) setChannel(enabled[0]);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setEnabledChannels([]);
+          setChannelError("Kanäle konnten nicht geladen werden. Nicht verbunden.");
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -91,6 +104,11 @@ export function AiReceptionistWorkspace() {
       className="min-h-[calc(100vh-52px)] p-4 md:p-6"
     >
       <div className="mx-auto max-w-6xl space-y-4">
+        {channelError ? (
+          <p className="rounded-md border border-[#f0c7c4] bg-[#fdf4f3] px-3 py-2 text-sm text-[#8a2e28]" role="alert">
+            {channelError}
+          </p>
+        ) : null}
         {desk === "overview" ? (
           <DialogBoard
             salonName={activeSalon?.name ?? "den Salon"}

@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { rememberDeskDay } from "./offline-day-cache";
 import { CalendarTitleTools } from "./calendar-title-tools";
+import { ReceptionTools } from "./reception-tools";
 import { DayAgenda } from "./day-agenda";
 import { ScheduleGrid } from "./schedule-grid";
 import { firstMinute, lastMinute, rowHeight } from "./schedule-track";
@@ -92,13 +94,21 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
   useEffect(() => {
     setDate(initialDate);
   }, [initialDate]);
+
   const [staff, setStaff] = useState<StaffColumn[]>([]);
   const [appointments, setAppointments] = useState<CalendarAppointmentDetail[]>([]);
+
+  useEffect(() => {
+    if (!activeSalon?.id) return;
+    void rememberDeskDay(activeSalon.id, date, appointments);
+  }, [activeSalon?.id, date, appointments]);
+
   const [absences, setAbsences] = useState<CalendarAbsenceItem[]>([]);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [services, setServices] = useState<ServiceOption[]>([]);
   const [slot, setSlot] = useState<{
     staffId: string; start: string; date: string; customer?: ModalCustomer; serviceId?: string;
+    notes?: string; technicianPreference?: "requested" | "any";
   } | null>(null);
   const [selected, setSelected] = useState<CalendarAppointmentDetail | null>(null);
   const [selectedAnchor, setSelectedAnchor] = useState<{ top: number; left: number } | null>(null);
@@ -109,6 +119,12 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     anchor: { top: number; left: number };
   } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [undoMove, setUndoMove] = useState<{
+    id: string;
+    date: string;
+    staffId: string;
+    start: string;
+  } | null>(null);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [viewMode, setViewMode] = useState<CalendarView>("day");
@@ -129,6 +145,24 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     availability: ReturnType<typeof classifyDropAvailability> | null;
   } | null>(null);
   const [dragWarning, setDragWarning] = useState<DragAvailabilityWarningState | null>(null);
+  const [preferenceMove, setPreferenceMove] = useState<{
+    appointment: CalendarAppointmentDetail;
+    targetStaffId: string;
+    targetStaffName: string;
+    targetStartMinute: number;
+    targetEndMinute: number;
+  } | null>(null);
+  const [rescue, setRescue] = useState<{
+    appointments: {
+      appointmentId: string;
+      version: number;
+      customerName: string;
+      serviceName: string;
+      date: string;
+      start: string;
+      candidates: { staffId: string; displayName: string }[];
+    }[];
+  } | null>(null);
   const [dragSaving, setDragSaving] = useState(false);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -174,6 +208,21 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
   );
 
   const salonId = activeSalon?.id;
+
+  useEffect(() => {
+    if (!selectedAbsence || !salonId || !/krank|sick/i.test(selectedAbsence.absence.reason)) {
+      setRescue(null);
+      return;
+    }
+    const controller = new AbortController();
+    api<{ appointments: NonNullable<typeof rescue>["appointments"] }>(
+      `/api/absences/rescue?salonId=${encodeURIComponent(salonId)}&absenceId=${encodeURIComponent(selectedAbsence.absence.id)}`,
+      { signal: controller.signal },
+    )
+      .then((body) => setRescue(body))
+      .catch(() => setRescue(null));
+    return () => controller.abort();
+  }, [selectedAbsence, salonId]);
   const range = viewMode === "week" ? `${mondayOfWeek}&endDate=${weekDays[6]}` : date;
   const [loadedRange, setLoadedRange] = useState("");
   const [loadError, setLoadError] = useState(false);
@@ -426,6 +475,13 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         }),
       });
       setDragWarning(null);
+      setUndoMove({
+        id: appointment.id,
+        date: appointment.date || date,
+        staffId: appointment.staffId,
+        start: minutesLabel(appointment.startMinute),
+      });
+      window.setTimeout(() => setUndoMove((current) => current?.id === appointment.id ? null : current), 5000);
       await currentReload.current();
       setMessage("Termin verschoben.");
     } catch (error) {
@@ -614,6 +670,20 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         services,
       });
 
+      if (
+        appt.technicianPreference === "requested" &&
+        proposal.staffId !== appt.staffId
+      ) {
+        setPreferenceMove({
+          appointment: appt,
+          targetStaffId: proposal.staffId,
+          targetStaffName: targetStaffMember?.displayName ?? proposal.staffDisplayName,
+          targetStartMinute: proposal.startMinute,
+          targetEndMinute: proposal.endMinute,
+        });
+        return;
+      }
+
       if (classification.kind === "hard_conflict") {
         // Still call the Booking Engine without override so server-side 409 / 422 is exercised & authoritative
         void commitAppointmentMove({
@@ -692,18 +762,22 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     setSelected(item);
   }
 
-  function rebook(item: CalendarAppointmentDetail) {
+  function rebook(item: CalendarAppointmentDetail, weeks = 3) {
     if (!item.customerId) return;
     // Only preselect an unambiguous, still-qualified catalog match. Never copy a price.
     const matches = services.filter((service) => service.name === item.serviceName &&
       service.active !== false && service.staffIds.includes(item.staffId));
-    const proposed = addDaysIso(item.date ?? date, 21);
+    const proposed = addDaysIso(item.date ?? date, weeks * 7);
+    const formula = item.formulaNotes?.trim();
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelected(null);
     setSlot({
       staffId: item.staffId, start: minutesLabel(item.startMinute),
       date: proposed > todayStr ? proposed : addDaysIso(todayStr, 1),
       customer: { id: item.customerId, displayName: item.customerName, phone: item.customerPhone, email: item.customerEmail },
       serviceId: matches.length === 1 ? matches[0].id : undefined,
+      notes: [item.notes?.trim(), formula ? `Formel: ${formula}` : ""].filter(Boolean).join("\n") || undefined,
+      technicianPreference: item.technicianPreference,
     });
   }
 
@@ -736,6 +810,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           </button>
         </div>
       </div>
+      {activeSalon ? <ReceptionTools salonId={activeSalon.id} /> : null}
 
       {/* Main Salonized-style control toolbar */}
       <div
@@ -1031,7 +1106,32 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         </button>
       </div>
 
-      {message ? <p role="status" className="mb-2 text-sm" data-testid="calendar-message">{message}</p> : null}
+      {message ? (
+        <p role="status" className="mb-2 flex flex-wrap items-center gap-2 text-sm" data-testid="calendar-message">
+          {message}
+          {undoMove ? (
+            <button
+              type="button"
+              className="min-h-11 rounded border px-3 font-semibold"
+              data-testid="calendar-undo"
+              onClick={() => {
+                const current = appointments.find((item) => item.id === undoMove.id);
+                if (!current) return;
+                setUndoMove(null);
+                void commitAppointmentMove({
+                  appointment: { ...current, date: undoMove.date, staffId: current.staffId, startMinute: current.startMinute, endMinute: current.endMinute },
+                  targetStaffId: undoMove.staffId,
+                  targetStartMinute: Number(undoMove.start.slice(0, 2)) * 60 + Number(undoMove.start.slice(3, 5)),
+                  targetEndMinute: current.endMinute,
+                  allowUnavailableOverride: false,
+                });
+              }}
+            >
+              Rückgängig
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {loadError && (
         <div
           role="alert"
@@ -1107,6 +1207,8 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           initialStaffId={slot.staffId}
           initialStaff={staff}
           services={services}
+          initialNotes={slot.notes}
+          initialTechnicianPreference={slot.technicianPreference}
           onClose={() => {
             setSlot(null);
             openerRef.current?.focus();
@@ -1144,6 +1246,10 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
             setMessage("Termin storniert.");
           }}
           onError={(err) => setMessage(err)}
+          onRefresh={reload}
+          onRebookWeeks={(weeks) => {
+            if (selected) rebook(selected, weeks);
+          }}
         />
       ) : null}
 
@@ -1201,6 +1307,42 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
                     </span>
                   </div>
                 </div>
+                {rescue && rescue.appointments.length > 0 ? (
+                  <div className="mt-3 space-y-2 border-t border-[#f0f2f5] pt-3" data-testid="rescue-list">
+                    <p className="text-xs font-semibold">Kolleginnen im selben Salon</p>
+                    {rescue.appointments.map((visit) => (
+                      <div key={visit.appointmentId} className="text-xs">
+                        <p className="font-medium">{visit.customerName} · {visit.serviceName}</p>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {visit.candidates.map((person) => (
+                            <button
+                              key={person.staffId}
+                              type="button"
+                              className="h-11 rounded-lg border border-[#e1e4ea] px-3 text-xs font-semibold"
+                              onClick={() => void api(`/api/appointments/${visit.appointmentId}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({
+                                  expectedVersion: visit.version,
+                                  date: visit.date,
+                                  start: visit.start,
+                                  staffId: person.staffId,
+                                }),
+                              }).then(async () => {
+                                setSelectedAbsence(null);
+                                await reload();
+                                setMessage(`Termin an ${person.displayName} übergeben.`);
+                              }).catch((error: unknown) => {
+                                setMessage(error instanceof Error ? error.message : "Umplanung fehlgeschlagen.");
+                              })}
+                            >
+                              {person.displayName}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="mt-3 flex items-center justify-end border-t border-[#f0f2f5] pt-3">
                   <button
                     type="button"
@@ -1257,6 +1399,40 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
             });
           }}
         />
+      ) : null}
+      {preferenceMove ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+          <div role="dialog" aria-modal="true" className="w-full max-w-sm rounded-xl bg-white p-4 shadow-xl">
+            <h2 className="text-base font-semibold">Wunschmitarbeiterin</h2>
+            <p className="mt-2 text-sm">
+              {preferenceMove.appointment.customerName} hat {preferenceMove.targetStaffName} nicht als Wunsch gewählt.
+              Trotzdem verschieben?
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button type="button" className="h-11 flex-1 rounded-lg border" onClick={() => setPreferenceMove(null)}>
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                data-testid="preference-move-confirm"
+                className="h-11 flex-1 rounded-lg bg-[#111827] text-sm font-semibold text-white"
+                onClick={() => {
+                  const move = preferenceMove;
+                  setPreferenceMove(null);
+                  void commitAppointmentMove({
+                    appointment: move.appointment,
+                    targetStaffId: move.targetStaffId,
+                    targetStartMinute: move.targetStartMinute,
+                    targetEndMinute: move.targetEndMinute,
+                    allowUnavailableOverride: false,
+                  });
+                }}
+              >
+                Trotzdem verschieben
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );

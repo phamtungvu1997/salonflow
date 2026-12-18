@@ -39,6 +39,16 @@ export function columnsForRange(
   return columns;
 }
 
+export function utilizationLabel(shiftMinutes: number, bookedMinutes: number): string {
+  if (shiftMinutes <= 0) return "Keine Schicht";
+  const free = Math.max(0, shiftMinutes - bookedMinutes);
+  const pct = Math.min(100, Math.round((bookedMinutes / shiftMinutes) * 100));
+  const hours = Math.floor(free / 60);
+  const minutes = free % 60;
+  const freeLabel = hours > 0 ? `${hours}h ${minutes}m frei` : `${minutes}m frei`;
+  return `${pct}% ausgelastet · ${freeLabel}`;
+}
+
 /** Place simultaneous appointments side by side; release lanes at the exclusive end. */
 export function appointmentLanes(items: CalendarAppointmentDetail[]) {
   const sorted = [...items].sort((a, b) => a.startMinute - b.startMinute || a.id.localeCompare(b.id));

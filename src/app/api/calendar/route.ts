@@ -50,21 +50,51 @@ export async function GET(request: Request) {
       end_at: Date;
       version: number;
       status: string;
+      source: string;
+      no_show_count: number;
       booking_group_id: string | null;
       group_guest_count: number | null;
+      technician_preference: string;
+      formula_notes: string | null;
+      loyalty_stamps: number | null;
+      loyalty_required: number | null;
+      loyalty_attached_cents: number | null;
+      loyalty_reward_available: boolean | null;
+      loyalty_paper_open: boolean | null;
+      loyalty_reward_cents: number | null;
     }[]>`
       SELECT a.id, i.staff_id, c.id AS customer_id, c.display_name AS customer_name,
              c.phone_normalized AS customer_phone, c.email AS customer_email,
              i.title_snapshot AS service_name,
              i.duration_minutes_snapshot AS duration_minutes,
              i.price_cents_snapshot AS price_cents,
-             a.notes, a.start_at, a.end_at, a.version, a.status,
+             a.notes, a.start_at, a.end_at, a.version, a.status, a.source,
+             c.no_show_count,
              a.booking_group_id,
-             bg.guest_count AS group_guest_count
+             bg.guest_count AS group_guest_count,
+             a.technician_preference,
+             c.formula_notes,
+             lc.current_stamps AS loyalty_stamps,
+             COALESCE(lc.stamps_required, cfg.stamps_required, 5) AS loyalty_required,
+             reward.amount_cents AS loyalty_attached_cents,
+             EXISTS (
+               SELECT 1 FROM loyalty_rewards ar
+               WHERE ar.salon_id = a.salon_id AND ar.customer_id = a.customer_id AND ar.status = 'AVAILABLE'
+             ) AS loyalty_reward_available,
+             (lc.id IS NULL OR (lc.paper_migration_applied_at IS NULL AND lc.current_stamps = 0)) AS loyalty_paper_open,
+             COALESCE(cfg.reward_amount_cents, 500) AS loyalty_reward_cents
       FROM appointments a
       JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
       JOIN customers c ON c.id = a.customer_id
       LEFT JOIN booking_groups bg ON bg.id = a.booking_group_id
+      LEFT JOIN loyalty_cards lc ON lc.salon_id = a.salon_id AND lc.customer_id = a.customer_id
+      LEFT JOIN salon_loyalty_configs cfg ON cfg.salon_id = a.salon_id
+      LEFT JOIN LATERAL (
+        SELECT amount_cents FROM loyalty_rewards lr
+        WHERE lr.attached_appointment_id = a.id AND lr.status = 'ATTACHED_TO_BOOKING'
+        ORDER BY lr.created_at
+        LIMIT 1
+      ) reward ON true
       WHERE a.salon_id = ${salonId}
         AND a.status <> 'cancelled'
         AND a.start_at < ${finishBounds.end}
@@ -112,7 +142,7 @@ export async function GET(request: Request) {
         AND start_at < ${finishBounds.end}
         AND end_at > ${startBounds.start}
       ORDER BY start_at
-    `.catch(() => []);
+    `;
     const [settingsRow] = await sql<{
       slot_interval_minutes: number;
       appointment_color_mode: string;
@@ -121,7 +151,7 @@ export async function GET(request: Request) {
       SELECT slot_interval_minutes, appointment_color_mode, hide_unscheduled_staff
       FROM salon_settings
       WHERE salon_id = ${salonId}
-    `.catch(() => []);
+    `;
     return Response.json({
       calendarSettings: {
         slotIntervalMinutes: settingsRow?.slot_interval_minutes ?? 15,
@@ -156,8 +186,18 @@ export async function GET(request: Request) {
         endMinute: minutesOfDay(appointment.end_at),
         version: appointment.version,
         status: appointment.status,
+        source: appointment.source,
+        noShowCount: appointment.no_show_count,
         bookingGroupId: appointment.booking_group_id,
         groupGuestCount: appointment.group_guest_count,
+        technicianPreference: appointment.technician_preference === "requested" ? "requested" : "any",
+        formulaNotes: appointment.formula_notes,
+        loyaltyStamps: appointment.loyalty_stamps ?? 0,
+        loyaltyStampsRequired: appointment.loyalty_required ?? 5,
+        loyaltyAttachedCents: appointment.loyalty_attached_cents,
+        loyaltyRewardAvailable: Boolean(appointment.loyalty_reward_available),
+        loyaltyPaperMigrationAvailable: Boolean(appointment.loyalty_paper_open),
+        loyaltyRewardAmountCents: appointment.loyalty_reward_cents ?? 500,
       })),
       absences: absences.map((absence) => ({
         id: absence.id,

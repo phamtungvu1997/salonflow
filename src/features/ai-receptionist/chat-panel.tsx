@@ -118,7 +118,7 @@ export function AiChatPanel({
           </p>
           <p className="text-[11px] text-white/80">
             {conversation
-              ? `Simulierter ${chrome.title}-Chat · keine Live-Verbindung`
+              ? `Sandbox · Nicht verbunden`
               : "Noch kein Gespräch gestartet"}
           </p>
         </div>

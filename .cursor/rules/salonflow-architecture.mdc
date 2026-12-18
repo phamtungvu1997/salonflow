@@ -1,0 +1,52 @@
+---
+description: Core architectural constitution for SalonFlow — enforces PostgreSQL scheduling locks, visit stamp cards, Jeannie/Juliet/Heide tenant isolation, Europe/Berlin German locale standards, and strict anti-POS scope boundaries.
+alwaysApply: true
+---
+
+# SalonFlow — Non-Negotiable Architecture & Engineering Rules
+
+SalonFlow is an internal German reception booking desk and online appointment scheduler for **Jeannie Nagelstudio**, **Juliet**, and **Heide**, built to replace Salonized for day-to-day booking operations. Follow these invariants on every code change, migration, test, and refactor.
+
+## 1. Zero POS Scope Creep (Hard Feature Boundary)
+
+SalonFlow is an appointment calendar, capacity engine, loyalty stamp tracker, and customer treatment record. **It is NOT a cash register (Kassensystem), accounting tool, or ERP.**
+
+- **FORBIDDEN Features & Modules:**
+  - Card payments, deposits, checkout carts, or terminal integrations (`stripe`, `sumup`, `adyen`, `mollie`, `paypal`, Apple/Google Pay).
+  - German fiscal cash-register logic (*KassenSichV*, *TSE / Technische Sicherheitseinrichtung*, *GoBD-Kassenbuch*, *Z-Bon*, *Tagesabschluss-Kasse*).
+  - Invoicing, PDF receipts, VAT tax-split ledgers, or DATEV exports (*Rechnungswesen / Buchhaltung*).
+  - Prepaid monetary balances and gift-card top-ups (*Guthabenkarten / Wertgutscheine mit Geldeinzahlung*).
+  - Inventory, product consumption, or supplier stock tracking (*Warenwirtschaft*).
+  - Payroll, hourly wage calculation, tip payouts, or staff commission accounting (*Lohnabrechnung / Provisionen*).
+- **Allowed Price & Loyalty Usage:** Service prices (`€`), add-on surcharges, and the 15% group booking discount (3+ guests) exist strictly as **informational booking estimates**. Visit stamp cards (5 completed Berlin visit days → `5,00 €` informational Treue-Bonus on the next solo booking, tracked in one append-only `loyalty_ledger` and deducted by reception at their physical till) are permitted. They are not payments.
+- **Drift Rule:** If a task or prompt implies payment capture, invoicing, inventory, or payroll, stop at the appointment-status boundary (`BOOKED`, `COMPLETED`, `CANCELLED`, `NO_SHOW`) and do not introduce POS tables or dependencies.
+
+## 2. Single Scheduling Engine & PostgreSQL Concurrency Locks
+
+All time-slot and loyalty mutations MUST remain race-proof under concurrent requests from Reception iPads, the Public Booking Page, Waitlist claims, and Treatwell inbound sync.
+
+1. **Single Write Path:** NEVER INSERT/UPDATE/reschedule appointment, hold, or loyalty rows directly from API routes, Server Actions, UI handlers, or import scripts. Route EVERY booking creation, drag-and-drop move, duration/add-on edit, completion, cancellation, group booking, waitlist hold, loyalty stamp/redemption, and Treatwell sync through `src/server/booking.ts` and `src/server/loyalty.ts`. Lock order inside the transaction: technician, then physical resource, then loyalty card.
+2. **Database-Enforced Overlap Prevention:** Do not rely on SELECT count then INSERT. Enforce exclusivity in one PostgreSQL transaction with EXCLUDE USING gist over technician resource and tstzrange(starts_at, effective_ends_at, '[)') for active rows, and/or pg_advisory_xact_lock / SELECT FOR UPDATE. effective_ends_at includes service duration + add-ons + buffer_after_minutes. Unexpired appointment_holds (expires_at > now()) block overlaps the same way and stop blocking when expired or released.
+3. **Global Technician Lock:** Overlap rejection applies to the technician globally across Jeannie, Juliet, and Heide.
+4. **Idempotency & Atomic Batches:** Require idempotency_key or deterministic external ref (treatwell booking ref / legacy_salonized_id). Group bookings (3+ guests, 15% informational discount) and multi-service chains commit in one transaction or roll back entirely.
+5. **Cancellation & Treatwell conflicts:** CANCELLED frees the slot but keeps the row and audit_logs. An attached Treue-Bonus returns to AVAILABLE. A colliding confirmed Treatwell booking is stored in booking_conflicts status OPEN, never silently dropped. Completing an eligible visit awards at most one stamp per customer per Europe/Berlin day, enforced by `loyalty_daily_stamp_claims (salon_id, customer_id, berlin_visit_date)`. The ledger itself rejects UPDATE and DELETE. Treatwell visits do not earn stamps unless the salon config says so. Reaching 5/5 unlocks one 5,00 € informational reward and does not stack with the 15% group discount. Salonized history may record a visit count and must not mint retroactive rewards. A repeated complete does not stamp twice. Reversing completion re-anchors that Berlin day or voids the reward.
+
+## 3. Multi-Salon Tenant Isolation
+
+1. Resolve actor.role and actor.allowedSalonIds only from the verified server session. Never trust client salonId without allowedSalonIds.includes(salonId). 403 or scoped 404 on cross-salon probes.
+2. Customers, phones, histories, formulas, waitlist, calendar, Tagesblatt filtered by authorized salon_id. Jeannie reception cannot read, search, edit, or cancel Juliet or Heide records.
+3. Cross-salon roaming renders an opaque block such as "Im Einsatz: Juliet" with zero customer PII from the other salon.
+4. Roles: OWNER full across jeannie/juliet/heide including provision, import, backup status, settings. SALON_MANAGER calendar, shifts, absences, services, waitlist, customers for assigned salons. RECEPTIONIST booking desk, walk-ins, move/cancel, notes, conflicts, Tagesblatt for assigned salons. TECHNICIAN read-only own column, durations, nail notes; mask phone/email when configured.
+5. Refuse synthetic demo users (Klara Beispiel, fictional staff, development passwords) when NODE_ENV or SALONFLOW_ENV is production.
+
+## 4. German Locale, Europe/Berlin, iPad UX
+
+1. Store TIMESTAMPTZ. Compute day bounds, shifts, cutoffs, one-stamp-per-day loyalty dates, Tagesblatt, and ics in Europe/Berlin. Never hardcode +01:00/+02:00 or use the server local zone. Jeannie and Juliet use DE-HH holidays; Heide uses DE-SH.
+2. Monday-first weeks, 24-hour time, de-DE dates and EUR via Intl, integer cents, no float price math.
+3. User-facing copy is natural German UTF-8 with real umlauts. Terms: Termin, Tagesliste, Tagesblatt, Laufkundschaft, Kundin/Kunde, Mitarbeiter/in, Abwesenheit, Warteliste, Nicht erschienen, Storniert, Pufferzeit, Wie beim letzten Mal.
+4. Reception target: known returning customer booked in under 15 seconds on iPad 820x1180 and 1024x768 and desktop. Tap targets at least 44x44px, no hover-only actions, no horizontal overflow on dense days, live updates with poll fallback.
+
+## 5. Production Honesty & Verification
+
+Dashboards use real PostgreSQL aggregates (0 when empty). Outbound email/SMS/WhatsApp stay behind ENABLE_LIVE_NOTIFICATIONS=false by default and unlinked channels show Sandbox / Nicht verbunden.
+Before completion: lint, typecheck, unit tests. Schema/scheduling/hold/buffer/import changes also need PostgreSQL integration and concurrency tests (1 winner, N-1 conflicts). Auth/API/UI changes need cross-salon isolation tests and iPad viewport browser tests.

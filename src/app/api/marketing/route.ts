@@ -135,6 +135,10 @@ export async function GET(request: Request) {
     const [bookingMetrics] = await sql<{
       total_bookings: number;
       repeat_customer_bookings: number;
+      no_shows: number;
+      treatwell_bookings: number;
+      online_bookings: number;
+      walk_in_bookings: number;
     }[]>`
       SELECT
         COUNT(*)::int AS total_bookings,
@@ -146,7 +150,11 @@ export async function GET(request: Request) {
             GROUP BY customer_id
             HAVING COUNT(*) >= 2
           )
-        )::int AS repeat_customer_bookings
+        )::int AS repeat_customer_bookings,
+        COUNT(*) FILTER (WHERE status = 'no_show')::int AS no_shows,
+        COUNT(*) FILTER (WHERE source = 'treatwell')::int AS treatwell_bookings,
+        COUNT(*) FILTER (WHERE source IN ('online', 'public'))::int AS online_bookings,
+        COUNT(*) FILTER (WHERE source = 'walk-in')::int AS walk_in_bookings
       FROM appointments
       WHERE salon_id = ${salonId}
         AND status <> 'cancelled'
@@ -163,6 +171,10 @@ export async function GET(request: Request) {
       insights: {
         totalBookings: Number(bookingMetrics?.total_bookings ?? 0),
         repeatCustomerBookings: Number(bookingMetrics?.repeat_customer_bookings ?? 0),
+        noShows: Number(bookingMetrics?.no_shows ?? 0),
+        treatwellBookings: Number(bookingMetrics?.treatwell_bookings ?? 0),
+        onlineBookings: Number(bookingMetrics?.online_bookings ?? 0),
+        walkInBookings: Number(bookingMetrics?.walk_in_bookings ?? 0),
         totalDiscountCodeUses: totalDiscountUses,
         activeDiscountCodesCount: discountCodes.filter((d) => d.enabled).length,
         activePriceChangeRulesCount: priceChangeRows.length,

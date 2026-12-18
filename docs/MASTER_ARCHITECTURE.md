@@ -2,7 +2,7 @@
 title: "Nail Salon Booking Platform — Master Product & Engineering Architecture"
 version: "2.0"
 date: "2026-11-07"
-status: "PROPOSED FOR PRODUCT APPROVAL — NOT IMPLEMENTED"
+status: "IMPLEMENTED DESK — PRODUCTION CUTOVER NOT APPROVED"
 owner: "Salon business / Product Owner"
 project: "Jeannie · Juliet · Future Heide"
 classification: "Internal project documentation — no customer data"
@@ -11,10 +11,11 @@ classification: "Internal project documentation — no customer data"
 # NAIL SALON BOOKING PLATFORM
 ## Master Product & Engineering Architecture Blueprint
 
-**Version 2.0 — 7 November 2026**  
-**Status:** Proposed technical and product design; no code or tests have been executed.  
+**Version 2.0 — architecture 7 November 2026; implementation status 18 December 2026**  
+**Status:** The booking desk is implemented on `feat/salonflow-release-candidate` (PostgreSQL scheduling engine, reception calendar, group booking, visit stamp cards, chair capacity, German UI). It is not approved for production and is not merged to `main`.  
 **Audience:** Product Owner, Cursor Project Coordinator, UI/UX, frontend, backend, QA, security and DevOps engineers.  
-**Product:** An independently owned, internal-only booking platform for Jeannie Nagelstudio, Juliet – Salon de Beauté and a planned Heide salon.
+**Product:** An independently owned, internal-only booking platform for Jeannie Nagelstudio, Juliet – Salon de Beauté and a planned Heide salon.  
+**Go-live still required:** real owner accounts (no synthetic passwords on production), EU Postgres with a proven restore drill, Salonized import of the live books, and a tested Treatwell conflict procedure. See `docs/SWARM_EXECUTION_TRACKER.md`.
 
 > **North-star objective** — The software is successful only when receptionists can run real salon booking operations confidently without relying on Salonized for internal appointments. Documentation, visual mockups, agent orchestration and code-generation volume are supporting work—not the deliverable.
 

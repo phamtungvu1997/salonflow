@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { assertSalon, requireUser } from "@/server/auth";
-import { markAppointmentNoShow, rescheduleAppointment } from "@/server/booking";
+import { markAppointmentNoShow, rescheduleAppointment, updateAppointmentNotes } from "@/server/booking";
 import { getSql } from "@/server/db";
 import { apiError } from "@/server/http";
 import { APP_TIME_ZONE, BookingError } from "@/server/time";
@@ -204,9 +204,11 @@ export async function PATCH(
         expectedVersion: data.expectedVersion,
       });
       if (data.notes !== undefined) {
-        await sql`
-          UPDATE appointments SET notes = ${data.notes || null} WHERE id = ${id}
-        `;
+        await updateAppointmentNotes(sql, {
+          appointmentId: id,
+          salonId: rows[0].salon_id,
+          notes: data.notes || null,
+        });
       }
       return Response.json(result);
     }
@@ -229,9 +231,11 @@ export async function PATCH(
         data.idempotencyKey || request.headers.get("Idempotency-Key") || undefined,
     });
     if (data.notes !== undefined) {
-      await sql`
-        UPDATE appointments SET notes = ${data.notes || null} WHERE id = ${id}
-      `;
+      await updateAppointmentNotes(sql, {
+        appointmentId: id,
+        salonId: rows[0].salon_id,
+        notes: data.notes || null,
+      });
     }
     return Response.json(result);
   } catch (error) {

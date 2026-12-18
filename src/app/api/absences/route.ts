@@ -191,7 +191,7 @@ export async function DELETE(request: Request) {
             AND description = ${existing[0].reason ?? ""}
             AND start_at = ${existing[0].starts_at}
             AND end_at = ${existing[0].ends_at}
-        `.catch(() => {});
+        `;
         await recordOutbox(tx, salonId, id, "absence.deleted");
       }
     });

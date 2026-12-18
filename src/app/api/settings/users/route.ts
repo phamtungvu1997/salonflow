@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertSalon, canManageSalon, requireUser } from "@/server/auth";
 import { getSql } from "@/server/db";
 import { apiError } from "@/server/http";
+import { hashPassword } from "@/server/password";
 import { BookingError } from "@/server/time";
 
 const createUserSchema = z.object({
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
       if (!existing) {
         await tx`
           INSERT INTO users (id, email, display_name, status, password_hash)
-          VALUES (${targetUserId}, ${body.email.toLowerCase()}, ${displayName}, 'active', ${`dev:${body.password}`})
+          VALUES (${targetUserId}, ${body.email.toLowerCase()}, ${displayName}, 'active', ${hashPassword(body.password)})
         `;
       } else {
         await tx`

@@ -112,10 +112,10 @@ export function CustomerSearchPanel({
       <button
         type="button"
         data-testid="booking-customer-walkin"
-        className="mt-1 block text-sm text-[#5f7084] hover:underline"
+        className="mt-1 flex min-h-11 items-center text-sm text-[#5f7084]"
         onClick={onWalkIn}
       >
-        Walk-in
+        Laufkundschaft
       </button>
       {adding ? (
         <label className="mt-3 block">
@@ -139,7 +139,7 @@ export function CustomerSearchPanel({
         </div>
       ) : null}
       {walkIn ? (
-        <p className="mt-4 text-sm text-[#5f7084]">Walk-in wird als gekennzeichnete Kundin gespeichert.</p>
+        <p className="mt-4 text-sm text-[#5f7084]">Laufkundschaft wird ohne vorherige Kundin gespeichert.</p>
       ) : null}
     </div>
   );
