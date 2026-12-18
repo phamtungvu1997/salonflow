@@ -50,16 +50,21 @@ export async function GET(request: Request) {
       end_at: Date;
       version: number;
       status: string;
+      booking_group_id: string | null;
+      group_guest_count: number | null;
     }[]>`
       SELECT a.id, i.staff_id, c.id AS customer_id, c.display_name AS customer_name,
              c.phone_normalized AS customer_phone, c.email AS customer_email,
              i.title_snapshot AS service_name,
              i.duration_minutes_snapshot AS duration_minutes,
              i.price_cents_snapshot AS price_cents,
-             a.notes, a.start_at, a.end_at, a.version, a.status
+             a.notes, a.start_at, a.end_at, a.version, a.status,
+             a.booking_group_id,
+             bg.guest_count AS group_guest_count
       FROM appointments a
       JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
       JOIN customers c ON c.id = a.customer_id
+      LEFT JOIN booking_groups bg ON bg.id = a.booking_group_id
       WHERE a.salon_id = ${salonId}
         AND a.status <> 'cancelled'
         AND a.start_at < ${finishBounds.end}
@@ -69,17 +74,28 @@ export async function GET(request: Request) {
     const absences = await sql<{
       id: string;
       staff_id: string;
-      starts_at: Date;
-      ends_at: Date;
+      local_date: string;
+      start_minute: number;
+      end_minute: number;
       reason: string | null;
     }[]>`
-      SELECT id, staff_id, starts_at, ends_at, reason
-      FROM absences
-      WHERE salon_id = ${salonId}
-        AND starts_at < ${finishBounds.end}
-        AND ends_at > ${startBounds.start}
-      ORDER BY starts_at
-    `.catch(() => []);
+      WITH periods AS (
+        SELECT id, staff_id, reason,
+          greatest(starts_at, ${startBounds.start}) AT TIME ZONE ${APP_TIME_ZONE} AS local_start,
+          least(ends_at, ${finishBounds.end}) AT TIME ZONE ${APP_TIME_ZONE} AS local_end
+        FROM absences
+        WHERE salon_id = ${salonId}
+          AND starts_at < ${finishBounds.end}
+          AND ends_at > ${startBounds.start}
+      )
+      SELECT id, staff_id, reason, to_char(midnight, 'YYYY-MM-DD') AS local_date,
+        greatest(0, floor(extract(epoch FROM local_start - midnight) / 60))::int AS start_minute,
+        least(1440, ceil(extract(epoch FROM local_end - midnight) / 60))::int AS end_minute
+      FROM periods
+      CROSS JOIN LATERAL generate_series(date_trunc('day', local_start), local_end, interval '1 day') AS days(midnight)
+      WHERE midnight < local_end
+      ORDER BY midnight, local_start
+    `;
     const events = await sql<{
       id: string;
       kind: "absence" | "chore" | "note";
@@ -140,14 +156,16 @@ export async function GET(request: Request) {
         endMinute: minutesOfDay(appointment.end_at),
         version: appointment.version,
         status: appointment.status,
+        bookingGroupId: appointment.booking_group_id,
+        groupGuestCount: appointment.group_guest_count,
       })),
       absences: absences.map((absence) => ({
         id: absence.id,
         staffId: absence.staff_id,
         reason: absence.reason || "Abwesenheit",
-        date: berlinDateStr(absence.starts_at),
-        startMinute: Math.max(8 * 60, minutesOfDay(absence.starts_at)),
-        endMinute: Math.min(21 * 60, Math.max(minutesOfDay(absence.starts_at) + 30, minutesOfDay(absence.ends_at))),
+        date: absence.local_date,
+        startMinute: absence.start_minute,
+        endMinute: absence.end_minute,
       })),
       events: events.map((event) => ({
         id: event.id,

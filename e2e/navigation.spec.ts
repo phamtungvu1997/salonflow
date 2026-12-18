@@ -12,6 +12,13 @@ const routes = [
 ] as const;
 
 test.describe("Hauptnavigation", () => {
+  test.beforeEach(async ({ page }) => {
+    const login = await page.request.post("/api/auth/login", {
+      data: { email: "empfang.jeannie@salonflow.example", password: "salonflow-dev" },
+    });
+    expect(login.ok()).toBe(true);
+  });
+
   test("leitet Startseite auf Kalender um", async ({ page }) => {
     await page.goto("/");
     await expect(page).toHaveURL(/\/kalender$/);
@@ -55,4 +62,19 @@ test.describe("Hauptnavigation", () => {
     await page.getByTestId("salon-selector").selectOption("salon_juliet");
     await expect(page.getByTestId("salon-selector")).toHaveValue("salon_juliet");
   });
+});
+
+test("Abmeldung sperrt den Kalender auch nach einem Seitenwechsel", async ({ page }) => {
+  await page.goto("/kalender");
+  await expect(page).toHaveURL(/\/anmelden$/);
+  await expect(page.getByTestId("login-password")).toHaveValue("");
+  await page.getByTestId("login-email").fill("empfang.jeannie@salonflow.example");
+  await page.getByTestId("login-password").fill("salonflow-dev");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByTestId("calendar-board")).toBeVisible();
+  await page.getByTestId("logout").click();
+  await expect(page).toHaveURL(/\/anmelden$/);
+  await page.goto("/kalender");
+  await expect(page).toHaveURL(/\/anmelden$/);
+  expect((await page.request.get("/api/auth/me")).status()).toBe(401);
 });

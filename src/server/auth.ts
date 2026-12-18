@@ -60,6 +60,6 @@ export function assertSalon(user: SessionUser, salonId: string) {
 
 export function canManageSalon(user: SessionUser, salonId: string): boolean {
   if (!user.salonIds.includes(salonId)) return false;
-  const role = user.rolesBySalon[salonId] ?? "owner";
+  const role = user.rolesBySalon[salonId];
   return role === "owner" || role === "manager" || role === "receptionist";
 }

@@ -6,6 +6,7 @@ import {
   minutesOfDay,
   zonedDateTimeToUtc,
 } from "./time";
+import { type GroupAppointmentInput, withBookingRetry } from "./booking-retry";
 import type { Db } from "./db";
 import { recordOutbox } from "./outbox";
 import { awardLoyaltyForCompletion } from "./widgets";
@@ -131,149 +132,133 @@ export async function listSalonStaffColumns(sql: Db, salonId: string) {
   }));
 }
 
-function requestFingerprint(input: {
+export const GROUP_DISCOUNT_PERCENT = 15;
+export const GROUP_DISCOUNT_MIN_GUESTS = 3;
+
+export function applyGroupDiscount(cents: number, guestCount: number): number {
+  if (guestCount < GROUP_DISCOUNT_MIN_GUESTS) return cents;
+  return Math.round((cents * (100 - GROUP_DISCOUNT_PERCENT)) / 100);
+}
+
+export type CreateAppointmentInput = {
+  salonId: string;
   staffId: string;
   customerId: string;
   serviceId: string;
   date: string;
   start: string;
-}) {
-  return [input.staffId, input.customerId, input.serviceId, input.date, input.start].join("|");
+  notes?: string;
+  idempotencyKey?: string;
+  resourceId?: string;
+  priceCentsOverride?: number;
+  bookingGroupId?: string;
+  source?: string;
+};
+
+async function createAppointmentInTx(
+  tx: Db,
+  actorUserId: string,
+  input: CreateAppointmentInput,
+) {
+  const assigned = await tx`
+    SELECT 1 FROM staff_salon_assignments
+    WHERE staff_id = ${input.staffId} AND salon_id = ${input.salonId} AND active
+  `;
+  if (assigned.length === 0) {
+    throw new BookingError(422, "staff_salon", "Mitarbeiter ist diesem Salon nicht zugeordnet.");
+  }
+
+  const service = await tx<{
+    name: string;
+    duration_minutes: number;
+    price_cents: number;
+  }[]>`
+    SELECT s.name, ss.duration_minutes, ss.price_cents
+    FROM services s
+    JOIN salon_services ss ON ss.service_id = s.id AND ss.salon_id = ${input.salonId} AND ss.active
+    JOIN staff_services el ON el.service_id = s.id AND el.staff_id = ${input.staffId}
+    WHERE s.id = ${input.serviceId} AND s.active
+  `;
+  if (!service[0]) {
+    throw new BookingError(422, "ineligible", "Leistung ist für diesen Mitarbeiter nicht buchbar.");
+  }
+
+  const customer = await tx`
+    SELECT 1 FROM customers
+    WHERE id = ${input.customerId} AND home_salon_id = ${input.salonId}
+  `;
+  if (customer.length === 0) {
+    throw new BookingError(422, "customer_salon", "Kunde gehört nicht zu diesem Salon.");
+  }
+
+  const start = zonedDateTimeToUtc(input.date, input.start);
+  const end = new Date(start.getTime() + service[0].duration_minutes * 60_000);
+
+  const resources = await tx<{ id: string }[]>`
+    SELECT id FROM resources
+    WHERE staff_id = ${input.staffId} AND resource_type = 'staff'
+    FOR UPDATE
+  `;
+  if (!resources[0]) {
+    throw new BookingError(422, "resource", "Keine buchbare Ressource für den Mitarbeiter.");
+  }
+  await assertBookableWindow(tx, input.staffId, input.salonId, start, end);
+
+  const catalogCents = service[0].price_cents;
+  let chargedCents = catalogCents;
+  if (input.priceCentsOverride !== undefined) {
+    if (input.priceCentsOverride < 0 || input.priceCentsOverride > catalogCents * 2) {
+      throw new BookingError(422, "price", "Der Angebotspreis liegt außerhalb des Katalogs.");
+    }
+    chargedCents = input.priceCentsOverride;
+  }
+  const appointmentId = `appt_${crypto.randomUUID()}`;
+  const notes = input.notes?.trim() || null;
+  const source = input.source?.trim() || "internal";
+  const bookingGroupId = input.bookingGroupId ?? null;
+  await tx`
+    INSERT INTO appointments (
+      id, salon_id, customer_id, status, source, version, notes, start_at, end_at, booking_group_id
+    )
+    VALUES (
+      ${appointmentId}, ${input.salonId}, ${input.customerId}, 'booked', ${source}, 1, ${notes},
+      ${start}, ${end}, ${bookingGroupId}
+    )
+  `;
+  await tx`
+    INSERT INTO appointment_services (
+      id, appointment_id, sequence, staff_id, title_snapshot, duration_minutes_snapshot, price_cents_snapshot
+    ) VALUES (
+      ${`item_${crypto.randomUUID()}`}, ${appointmentId}, 1, ${input.staffId},
+      ${service[0].name}, ${service[0].duration_minutes}, ${chargedCents}
+    )
+  `;
+  await insertAllocation(tx, resources[0].id, appointmentId, start, end);
+  if (input.resourceId) {
+    const facilityId = await assertFacilityResource(tx, input.salonId, input.resourceId);
+    await insertAllocation(tx, facilityId, appointmentId, start, end);
+  }
+  await tx`
+    INSERT INTO appointment_audit (id, appointment_id, actor_user_id, action)
+    VALUES (${`audit_${crypto.randomUUID()}`}, ${appointmentId}, ${actorUserId}, 'create')
+  `;
+  await recordOutbox(tx, input.salonId, appointmentId, "appointment.created");
+  return { appointmentId, priceCents: chargedCents };
 }
 
 export async function createAppointment(
   sql: Db,
   actorUserId: string,
-  input: {
-    salonId: string;
-    staffId: string;
-    customerId: string;
-    serviceId: string;
-    date: string;
-    start: string;
-    notes?: string;
-    idempotencyKey?: string;
-    resourceId?: string;
-    priceCentsOverride?: number;
-  },
+  input: CreateAppointmentInput,
 ) {
   try {
     return await sql.begin(async (tx) => {
-      const fingerprint = requestFingerprint(input);
-      if (input.idempotencyKey) {
-        await tx`
-          SELECT pg_advisory_xact_lock(hashtextextended(${`${input.salonId}:${input.idempotencyKey}`}, 0))
-        `;
-        const existing = await tx<{
-          appointment_id: string | null;
-          request_fingerprint: string | null;
-        }[]>`
-          SELECT appointment_id, request_fingerprint FROM idempotency_keys
-          WHERE key = ${input.idempotencyKey} AND salon_id = ${input.salonId}
-        `;
-        if (existing[0]?.appointment_id) {
-          if (
-            existing[0].request_fingerprint &&
-            existing[0].request_fingerprint !== fingerprint
-          ) {
-            throw new BookingError(
-              409,
-              "idempotency_mismatch",
-              "Der Schlüssel gehört zu einer anderen Buchung.",
-            );
-          }
-          return { appointmentId: existing[0].appointment_id, reused: true };
-        }
-      }
-
-      const assigned = await tx`
-        SELECT 1 FROM staff_salon_assignments
-        WHERE staff_id = ${input.staffId} AND salon_id = ${input.salonId} AND active
-      `;
-      if (assigned.length === 0) {
-        throw new BookingError(422, "staff_salon", "Mitarbeiter ist diesem Salon nicht zugeordnet.");
-      }
-
-      const service = await tx<{
-        name: string;
-        duration_minutes: number;
-        price_cents: number;
-      }[]>`
-        SELECT s.name, ss.duration_minutes, ss.price_cents
-        FROM services s
-        JOIN salon_services ss ON ss.service_id = s.id AND ss.salon_id = ${input.salonId} AND ss.active
-        JOIN staff_services el ON el.service_id = s.id AND el.staff_id = ${input.staffId}
-        WHERE s.id = ${input.serviceId} AND s.active
-      `;
-      if (!service[0]) {
-        throw new BookingError(422, "ineligible", "Leistung ist für diesen Mitarbeiter nicht buchbar.");
-      }
-
-      const customer = await tx`
-        SELECT 1 FROM customers
-        WHERE id = ${input.customerId} AND home_salon_id = ${input.salonId}
-      `;
-      if (customer.length === 0) {
-        throw new BookingError(422, "customer_salon", "Kunde gehört nicht zu diesem Salon.");
-      }
-
-      const start = zonedDateTimeToUtc(input.date, input.start);
-      const end = new Date(start.getTime() + service[0].duration_minutes * 60_000);
-      await assertBookableWindow(tx, input.staffId, input.salonId, start, end);
-
-      const resources = await tx<{ id: string }[]>`
-        SELECT id FROM resources
-        WHERE staff_id = ${input.staffId} AND resource_type = 'staff'
-        FOR UPDATE
-      `;
-      if (!resources[0]) {
-        throw new BookingError(422, "resource", "Keine buchbare Ressource für den Mitarbeiter.");
-      }
-
-      const catalogCents = service[0].price_cents;
-      let chargedCents = catalogCents;
-      if (input.priceCentsOverride !== undefined) {
-        if (
-          input.priceCentsOverride < 0 ||
-          input.priceCentsOverride > catalogCents * 2
-        ) {
-          throw new BookingError(422, "price", "Der Angebotspreis liegt außerhalb des Katalogs.");
-        }
-        chargedCents = input.priceCentsOverride;
-      }
-      const appointmentId = `appt_${crypto.randomUUID()}`;
-      const notes = input.notes?.trim() || null;
-      await tx`
-        INSERT INTO appointments (id, salon_id, customer_id, status, source, version, notes, start_at, end_at)
-        VALUES (
-          ${appointmentId}, ${input.salonId}, ${input.customerId}, 'booked', 'internal', 1, ${notes}, ${start}, ${end}
-        )
-      `;
-      await tx`
-        INSERT INTO appointment_services (
-          id, appointment_id, sequence, staff_id, title_snapshot, duration_minutes_snapshot, price_cents_snapshot
-        ) VALUES (
-          ${`item_${crypto.randomUUID()}`}, ${appointmentId}, 1, ${input.staffId},
-          ${service[0].name}, ${service[0].duration_minutes}, ${chargedCents}
-        )
-      `;
-      await insertAllocation(tx, resources[0].id, appointmentId, start, end);
-      if (input.resourceId) {
-        const facilityId = await assertFacilityResource(tx, input.salonId, input.resourceId);
-        await insertAllocation(tx, facilityId, appointmentId, start, end);
-      }
-      await tx`
-        INSERT INTO appointment_audit (id, appointment_id, actor_user_id, action)
-        VALUES (${`audit_${crypto.randomUUID()}`}, ${appointmentId}, ${actorUserId}, 'create')
-      `;
-      if (input.idempotencyKey) {
-        await tx`
-          INSERT INTO idempotency_keys (key, salon_id, appointment_id, request_fingerprint)
-          VALUES (${input.idempotencyKey}, ${input.salonId}, ${appointmentId}, ${fingerprint})
-        `;
-      }
-      await recordOutbox(tx, input.salonId, appointmentId, "appointment.created");
-      return { appointmentId, reused: false };
+      const { result, reused } = await withBookingRetry(tx, actorUserId, input, () =>
+        createAppointmentInTx(tx, actorUserId, input),
+      );
+      return reused
+        ? { appointmentId: result.appointmentId, reused: true as const }
+        : { ...result, reused: false as const };
     });
   } catch (error) {
     if (error instanceof BookingError) throw error;
@@ -282,6 +267,150 @@ export async function createAppointment(
     }
     throw error;
   }
+}
+
+export type GroupGuestInput = {
+  staffId: string;
+  serviceId: string;
+  date: string;
+  start: string;
+  customerId?: string;
+  displayName?: string;
+  notes?: string;
+  resourceId?: string;
+  /** Pre-group base price (catalog or marketing quote). Discount applied when group qualifies. */
+  basePriceCents?: number;
+  idempotencyKey?: string;
+};
+
+async function resolveGroupCustomerId(
+  tx: Db,
+  salonId: string,
+  guest: GroupGuestInput,
+): Promise<string> {
+  if (guest.customerId) {
+    const existing = await tx<{ id: string }[]>`
+      SELECT id FROM customers
+      WHERE id = ${guest.customerId} AND home_salon_id = ${salonId}
+      LIMIT 1
+    `;
+    if (!existing[0]) {
+      throw new BookingError(422, "customer_salon", "Kunde gehört nicht zu diesem Salon.");
+    }
+    return existing[0].id;
+  }
+  const name = guest.displayName?.trim();
+  if (!name) {
+    throw new BookingError(422, "customer_fields", "Bitte den Namen der Kundin angeben.");
+  }
+  const matched = await tx<{ id: string }[]>`
+    SELECT id FROM customers
+    WHERE home_salon_id = ${salonId}
+      AND archived_at IS NULL
+      AND lower(display_name) = lower(${name})
+    ORDER BY created_at ASC
+    LIMIT 1
+  `;
+  if (matched[0]) return matched[0].id;
+  const customerId = `cust_${crypto.randomUUID()}`;
+  await tx`
+    INSERT INTO customers (id, display_name, home_salon_id)
+    VALUES (${customerId}, ${name}, ${salonId})
+  `;
+  return customerId;
+}
+
+export async function createGroupAppointment(
+  sql: Db,
+  actorUserId: string,
+  input: GroupAppointmentInput,
+) {
+  if (input.guests.length < GROUP_DISCOUNT_MIN_GUESTS) {
+    throw new BookingError(
+      422,
+      "group_size",
+      `Eine Gruppe braucht mindestens ${GROUP_DISCOUNT_MIN_GUESTS} Personen für den Gruppenrabatt.`,
+    );
+  }
+
+  try {
+    return await sql.begin(async (tx) => {
+      const { result, reused } = await withBookingRetry(tx, actorUserId, input, () =>
+        createGroupInTx(tx, actorUserId, input),
+      );
+      if (reused) return { ...result, reused: true as const };
+      return {
+        ...result,
+        reused: false as const,
+        appointments: result.appointments.map((item) => ({ ...item, reused: false })),
+      };
+    });
+  } catch (error) {
+    if (error instanceof BookingError) throw error;
+    if (isExclusion(error)) {
+      throw new BookingError(409, "conflict", "Die Zeit ist bereits belegt.");
+    }
+    throw error;
+  }
+}
+
+async function createGroupInTx(tx: Db, actorUserId: string, input: GroupAppointmentInput) {
+  // Lock all staff first, then facilities, independent of guest order. This matches
+  // single creates and avoids deadlocks between groups listing staff in reverse.
+  const staffIds = input.guests.map((guest) => guest.staffId);
+  const facilityIds = input.guests.flatMap((guest) => guest.resourceId ? [guest.resourceId] : []);
+  await tx`
+    SELECT id FROM resources
+    WHERE (resource_type = 'staff' AND staff_id = ANY(${staffIds}))
+       OR (salon_id = ${input.salonId} AND staff_id IS NULL AND id = ANY(${facilityIds}::text[]))
+    ORDER BY (resource_type = 'staff') DESC, id
+    FOR UPDATE
+  `;
+  const guestCount = input.guests.length;
+  const discountPercent = GROUP_DISCOUNT_PERCENT;
+  const bookingGroupId = `bgrp_${crypto.randomUUID()}`;
+  await tx`
+    INSERT INTO booking_groups (id, salon_id, created_by, guest_count, discount_percent)
+    VALUES (${bookingGroupId}, ${input.salonId}, ${actorUserId}, ${guestCount}, ${discountPercent})
+  `;
+
+  const appointments: { appointmentId: string; priceCents: number }[] = [];
+  for (const guest of input.guests) {
+    const customerId = await resolveGroupCustomerId(tx, input.salonId, guest);
+    const catalog = await tx<{ price_cents: number }[]>`
+      SELECT ss.price_cents
+      FROM salon_services ss
+      WHERE ss.salon_id = ${input.salonId} AND ss.service_id = ${guest.serviceId} AND ss.active
+      LIMIT 1
+    `;
+    const baseCents = guest.basePriceCents ?? catalog[0]?.price_cents;
+    if (baseCents === undefined) {
+      throw new BookingError(422, "ineligible", "Leistung ist für diesen Salon nicht buchbar.");
+    }
+    const notes = [guest.notes?.trim(), `Gruppenrabatt -${discountPercent}%`].filter(Boolean).join(" · ");
+    const created = await createAppointmentInTx(tx, actorUserId, {
+      salonId: input.salonId,
+      staffId: guest.staffId,
+      customerId,
+      serviceId: guest.serviceId,
+      date: guest.date,
+      start: guest.start,
+      notes,
+      resourceId: guest.resourceId,
+      priceCentsOverride: applyGroupDiscount(baseCents, guestCount),
+      bookingGroupId,
+      source: input.source ?? "internal",
+    });
+    appointments.push(created);
+  }
+
+  await recordOutbox(tx, input.salonId, bookingGroupId, "booking_group.created");
+  return {
+    bookingGroupId,
+    discountPercent,
+    appointmentIds: appointments.map((item) => item.appointmentId),
+    appointments,
+  };
 }
 
 export async function rescheduleAppointment(

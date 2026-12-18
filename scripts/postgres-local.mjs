@@ -7,10 +7,25 @@ const port = Number(process.env.PGPORT ?? 54329);
 const databaseDir = path.join(process.cwd(), ".pgdata");
 const user = "postgres";
 const password = "password";
-const database = "salonflow";
+const database = process.env.SALONFLOW_TEST_DB || "salonflow";
+if (database !== "salonflow" && !/^salonflow_(e2e|integration)_\d+$/.test(database)) {
+  throw new Error("Invalid test database name");
+}
 
 export function databaseUrl(dbName = database) {
   return `postgres://${user}:${password}@127.0.0.1:${port}/${dbName}`;
+}
+
+/** Only databases created for this test run may be removed. */
+export async function closeTestDatabase(pg) {
+  if (database === "salonflow") throw new Error("Expected a test database");
+  const admin = postgres(databaseUrl("postgres"), { max: 1 });
+  try {
+    await admin`DROP DATABASE IF EXISTS ${admin(database)} WITH (FORCE)`;
+  } finally {
+    await admin.end();
+    await pg?.stop();
+  }
 }
 
 async function canConnect(dbName) {

@@ -176,6 +176,22 @@ html.dark textarea::placeholder {
     width: 100%;
   }
 
+  body:has(.day-sheet) div:has(> aside),
+  body:has(.day-sheet) header {
+    display: none !important;
+  }
+
+  body:has(.day-sheet) main {
+    overflow: visible;
+    padding: 0;
+  }
+
+  .day-sheet {
+    max-width: none;
+    background: white;
+    color: black;
+  }
+
   .no-print {
     display: none !important;
   }

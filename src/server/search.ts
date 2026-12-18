@@ -64,8 +64,9 @@ export async function searchSalon(sql: Db, salonId: string, query: string): Prom
     start_at: Date;
     customer_name: string;
     title_snapshot: string;
+    booking_group_id: string | null;
   }[]>`
-    SELECT a.id, a.start_at, c.display_name AS customer_name, i.title_snapshot
+    SELECT a.id, a.start_at, c.display_name AS customer_name, i.title_snapshot, a.booking_group_id
     FROM appointments a
     JOIN customers c ON c.id = a.customer_id
     JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
@@ -77,7 +78,28 @@ export async function searchSalon(sql: Db, salonId: string, query: string): Prom
       )
     ORDER BY a.start_at DESC
     LIMIT 6
-  `;
+  `.catch(async () =>
+    sql<{
+      id: string;
+      start_at: Date;
+      customer_name: string;
+      title_snapshot: string;
+      booking_group_id: string | null;
+    }[]>`
+      SELECT a.id, a.start_at, c.display_name AS customer_name, i.title_snapshot, NULL::text AS booking_group_id
+      FROM appointments a
+      JOIN customers c ON c.id = a.customer_id
+      JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
+      WHERE a.salon_id = ${salonId}
+        AND a.status <> 'cancelled'
+        AND (
+          c.display_name ILIKE ${like}
+          OR i.title_snapshot ILIKE ${like}
+        )
+      ORDER BY a.start_at DESC
+      LIMIT 6
+    `,
+  );
 
   return [
     ...customers.map((row) => ({
@@ -91,7 +113,12 @@ export async function searchSalon(sql: Db, salonId: string, query: string): Prom
       id: `appointment-${row.id}`,
       kind: "appointment" as const,
       title: `${row.customer_name} · ${row.title_snapshot}`,
-      detail: `${berlinDate(row.start_at).split("-").reverse().join(".")} · ${berlinTime(row.start_at)}`,
+      detail: [
+        `${berlinDate(row.start_at).split("-").reverse().join(".")} · ${berlinTime(row.start_at)}`,
+        row.booking_group_id ? "Gruppe" : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       href: `/kalender?datum=${berlinDate(row.start_at)}`,
     })),
     ...services.map((row) => ({

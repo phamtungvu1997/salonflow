@@ -1,6 +1,7 @@
 import {
   Bot,
   CalendarDays,
+  ClipboardList,
   Globe,
   LifeBuoy,
   Megaphone,
@@ -23,6 +24,12 @@ export const primaryNav: NavItem[] = [
     label: "Kalender",
     icon: CalendarDays,
     description: "Tages- und Wochenansicht",
+  },
+  {
+    href: "/tagesblatt",
+    label: "Tagesblatt",
+    icon: ClipboardList,
+    description: "Tagesliste zum Ausdrucken",
   },
   {
     href: "/kunden",

@@ -6,15 +6,20 @@ import {
   ChevronRight,
   ChevronsRight,
   Clock,
-  Globe,
-  Lock,
+  List,
+  RefreshCw,
   Search,
   User,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CalendarTitleTools } from "./calendar-title-tools";
+import { DayAgenda } from "./day-agenda";
+import { ScheduleGrid } from "./schedule-grid";
+import { firstMinute, lastMinute, rowHeight } from "./schedule-track";
+import { columnsForRange, type CalendarView, type CalendarAbsence as CalendarAbsenceItem } from "./calendar-schedule";
+import type { ModalCustomer, ModalStaff as StaffColumn, ModalService as ServiceOption } from "./appointment-modal/types";
 
 import {
   AppointmentDetailPopover,
@@ -28,7 +33,6 @@ import {
   isoWeekdayFromDate,
   isoWeekNumber,
   minutesLabel,
-  toMinute,
 } from "@/features/calendar/calendar-date";
 import {
   classifyDropAvailability,
@@ -43,25 +47,7 @@ import {
 import { useSalonLiveUpdates } from "@/features/calendar/use-salon-live-updates";
 import { useSalon } from "@/features/salons/salon-context";
 import { subscribeServiceCatalogUpdates } from "@/features/services/service-catalog-sync";
-import { cn } from "@/lib/utils";
 
-type Shift = { isoWeekday: number; startMinute: number; endMinute: number };
-type StaffColumn = { id: string; displayName: string; color: string; shifts: Shift[] };
-type ServiceOption = {
-  id: string;
-  name: string;
-  durationMinutes: number;
-  priceCents: number;
-  staffIds: string[];
-};
-type CalendarAbsenceItem = {
-  id: string;
-  staffId: string;
-  reason: string;
-  date: string;
-  startMinute: number;
-  endMinute: number;
-};
 type CalendarEventItem = {
   id: string;
   kind: "absence" | "chore" | "note";
@@ -74,13 +60,7 @@ type CalendarEventItem = {
   endMinute: number;
 };
 
-const startHour = 8;
-const endHour = 21;
-const slots = Array.from({ length: ((endHour - startHour) * 60) / 15 }, (_, index) => {
-  const minute = startHour * 60 + index * 15;
-  return minutesLabel(minute);
-});
-
+const viewNames = { day: "Tag", week: "Woche", agenda: "Tagesliste" };
 function addDaysIso(dateStr: string, days: number): string {
   const [year, month, day] = dateStr.split("-").map(Number);
   const next = new Date(Date.UTC(year, month - 1, day + days, 12));
@@ -105,15 +85,6 @@ function formatWeekRangeLabel(mondayStr: string): string {
   return `${d1} ${m1Label} - ${d2} ${mLabel} ${y2}`;
 }
 
-function formatDayHeaderShort(dateStr: string): { dow: string; dayMonth: string } {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d, 12));
-  const dow = new Intl.DateTimeFormat("de-DE", { weekday: "short", timeZone: "UTC" })
-    .format(dt)
-    .replace(".", "");
-  return { dow, dayMonth: `${d}-${m}` };
-}
-
 export function CalendarBoard({ initialDate }: { initialDate: string }) {
   const { activeSalon } = useSalon();
   const [date, setDate] = useState(initialDate);
@@ -126,7 +97,9 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
   const [absences, setAbsences] = useState<CalendarAbsenceItem[]>([]);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [services, setServices] = useState<ServiceOption[]>([]);
-  const [slot, setSlot] = useState<{ staffId: string; start: string } | null>(null);
+  const [slot, setSlot] = useState<{
+    staffId: string; start: string; date: string; customer?: ModalCustomer; serviceId?: string;
+  } | null>(null);
   const [selected, setSelected] = useState<CalendarAppointmentDetail | null>(null);
   const [selectedAnchor, setSelectedAnchor] = useState<{ top: number; left: number } | null>(null);
   const [selectedAbsence, setSelectedAbsence] = useState<{
@@ -138,13 +111,13 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
   const [message, setMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<"day" | "week">("day");
+  const [viewMode, setViewMode] = useState<CalendarView>("day");
   const [showFilter, setShowFilter] = useState<"all" | "scheduled" | "booked">("all");
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
   const [openDropdown, setOpenDropdown] = useState<
     "view" | "jump" | "employees" | "showAll" | null
   >(null);
-  const [nowMinute, setNowMinute] = useState<number>(18 * 60 + 36);
+  const [nowMinute, setNowMinute] = useState(-1);
   const [slotIntervalMinutes, setSlotIntervalMinutes] = useState<number>(15);
   const [activeDrag, setActiveDrag] = useState<{
     appointment: CalendarAppointmentDetail;
@@ -187,9 +160,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           .map((p) => [p.type, p.value]),
       );
       const mins = (Number(parts.hour) % 24) * 60 + Number(parts.minute);
-      if (mins >= startHour * 60 && mins <= endHour * 60) {
-        setNowMinute(mins);
-      }
+      setNowMinute(mins);
     }
     updateClock();
     const timer = window.setInterval(updateClock, 60_000);
@@ -202,45 +173,63 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     [mondayOfWeek],
   );
 
-  async function reload() {
-    if (!activeSalon) return;
-    const rangeStart = viewMode === "week" ? mondayOfWeek : date;
-    const rangeEndParam =
-      viewMode === "week" ? `&endDate=${addDaysIso(mondayOfWeek, 6)}` : "";
-    const [calendar, serviceBody] = await Promise.all([
-      api<{
-        calendarSettings?: {
-          slotIntervalMinutes?: number;
-        };
-        staff: StaffColumn[];
-        appointments: CalendarAppointmentDetail[];
-        absences?: CalendarAbsenceItem[];
-        events?: CalendarEventItem[];
-      }>(`/api/calendar?salonId=${activeSalon.id}&date=${rangeStart}${rangeEndParam}`),
-      api<{ services: ServiceOption[] }>(`/api/services?salonId=${activeSalon.id}`),
-    ]);
-    if (calendar.calendarSettings?.slotIntervalMinutes) {
-      setSlotIntervalMinutes(calendar.calendarSettings.slotIntervalMinutes);
+  const salonId = activeSalon?.id;
+  const range = viewMode === "week" ? `${mondayOfWeek}&endDate=${weekDays[6]}` : date;
+  const [loadedRange, setLoadedRange] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const ready = loadedRange === range;
+  const reload = useCallback(async () => {
+    if (!salonId) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    try {
+      const [calendar, serviceBody] = await Promise.all([
+        api<{
+          calendarSettings?: { slotIntervalMinutes?: number };
+          staff: StaffColumn[];
+          appointments: CalendarAppointmentDetail[];
+          absences?: CalendarAbsenceItem[];
+          events?: CalendarEventItem[];
+        }>(`/api/calendar?salonId=${encodeURIComponent(salonId)}&date=${range}`, { signal }),
+        api<{ services: ServiceOption[] }>(`/api/services?salonId=${encodeURIComponent(salonId)}`, { signal }),
+      ]);
+      if (signal.aborted) return;
+      const interval = calendar.calendarSettings?.slotIntervalMinutes ?? 15;
+      setSlotIntervalMinutes([5, 10, 15, 20, 30, 60].includes(interval) ? interval : 15);
+      setStaff(calendar.staff.filter((member) => !member.displayName.startsWith("Archiv ")));
+      setAppointments(calendar.appointments);
+      setAbsences(calendar.absences ?? []);
+      setEvents(calendar.events ?? []);
+      setServices(serviceBody.services);
+      setLoadedRange(range);
+      setLoadError(false);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        window.location.replace("/anmelden");
+        return;
+      }
+      setLoadError(true);
     }
-    setStaff(calendar.staff.filter((member) => !member.displayName.startsWith("Archiv ")));
-    setAppointments(calendar.appointments);
-    setAbsences(calendar.absences ?? []);
-    setEvents(calendar.events ?? []);
-    setServices(serviceBody.services);
-  }
+  }, [range, salonId]);
+
+  // A mutation can finish after the user has navigated to another date.
+  const currentReload = useRef(reload);
 
   useEffect(() => {
-    void reload().catch((error: Error) => setMessage(error.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSalon?.id, date, viewMode]);
+    currentReload.current = reload;
+    setLoadError(false);
+    void reload();
+    return () => request.current?.abort();
+  }, [reload]);
 
   useEffect(() => {
-    if (!activeSalon) return;
-    return subscribeServiceCatalogUpdates(activeSalon.id, () => {
-      void reload().catch(() => {});
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSalon?.id, date, viewMode]);
+    if (!salonId) return;
+    return subscribeServiceCatalogUpdates(salonId, () => void reload());
+  }, [salonId, reload]);
 
   const pendingCreateRef = useRef(false);
   const dragBusyRef = useRef(false);
@@ -252,16 +241,15 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
       pendingLiveReloadRef.current = true;
       return;
     }
-    void reload().catch(() => {});
+    void reload();
   });
 
   useEffect(() => {
     if (activeDrag || dragSaving || dragWarning) return;
     if (!pendingLiveReloadRef.current) return;
     pendingLiveReloadRef.current = false;
-    void reload().catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDrag, dragSaving, dragWarning, activeSalon?.id, date, viewMode]);
+    void reload();
+  }, [activeDrag, dragSaving, dragWarning, reload]);
 
   useEffect(() => {
     if (!openDropdown) return;
@@ -287,23 +275,31 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         return false;
       }
       if (showFilter === "scheduled") {
-        return member.shifts.some((shift) => shift.isoWeekday === weekday);
+        return member.shifts.some((shift) => viewMode === "week" || shift.isoWeekday === weekday);
       }
       if (showFilter === "booked") {
         return appointments.some((appt) => appt.staffId === member.id);
       }
       return true;
     });
-  }, [staff, query, selectedStaffIds, showFilter, weekday, appointments]);
+  }, [staff, query, selectedStaffIds, showFilter, weekday, appointments, viewMode]);
+
+  const columns = useMemo(() => columnsForRange(
+    viewMode === "week" ? weekDays : [date], visibleStaff, appointments, absences,
+  ), [viewMode, weekDays, date, visibleStaff, appointments, absences]);
 
   const openMinutes = useMemo(() => {
-    const starts = staff.flatMap((member) =>
+    const starts = visibleStaff.slice(0, 1).flatMap((member) =>
       member.shifts.filter((shift) => shift.isoWeekday === weekday).map((shift) => shift.startMinute),
     );
     return starts.length ? Math.min(...starts) : 9 * 60;
-  }, [staff, weekday]);
+  }, [visibleStaff, weekday]);
 
   function changeDate(next: string) {
+    if (!next || dragSaving) return;
+    setMessage(null);
+    setSelected(null);
+    setSelectedAbsence(null);
     setDate(next);
     const url = new URL(window.location.href);
     url.searchParams.set("datum", next);
@@ -314,20 +310,17 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     changeDate(addDaysIso(date, days));
   }
 
-  function openCreate(staffId: string, start: string, targetDate?: string) {
+  function openCreate(staffId: string, start: string, targetDate = date) {
     openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSelected(null);
     setSelectedAbsence(null);
     setMessage(null);
-    if (targetDate && targetDate !== date) {
-      changeDate(targetDate);
-    }
-    setSlot({ staffId, start });
+    setSlot({ staffId, start, date: targetDate });
   }
 
   useEffect(() => {
-    if (!pendingCreateRef.current || !activeSalon) return;
-    const member = staff[0];
+    if (!pendingCreateRef.current || !activeSalon || !ready) return;
+    const member = visibleStaff[0];
     if (!member) return;
     pendingCreateRef.current = false;
     const starts = member.shifts
@@ -336,21 +329,21 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     openCreate(member.id, minutesLabel(starts.length ? Math.min(...starts) : 9 * 60));
     // Open a create click that arrived before the staff columns were loaded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staff, activeSalon, date]);
+  }, [visibleStaff, activeSalon, date, ready]);
 
   function measureDayGridMetrics() {
     const scroller = dayGridScrollRef.current;
     if (!scroller) return null;
     const scrollerRect = scroller.getBoundingClientRect();
     const firstRowCell = scroller.querySelector<HTMLElement>('[data-time-axis-row="08:00"]');
-    const secondRowCell = scroller.querySelector<HTMLElement>('[data-time-axis-row="08:15"]');
+    const secondRowCell = scroller.querySelector<HTMLElement>(`[data-time-axis-row="${minutesLabel(firstMinute + slotIntervalMinutes)}"]`);
     const firstSlotTopViewportY = firstRowCell
       ? firstRowCell.getBoundingClientRect().top
       : scrollerRect.top + 56 - scroller.scrollTop;
     const slotRowHeightPx =
       firstRowCell && secondRowCell
         ? Math.max(20, secondRowCell.getBoundingClientRect().top - firstRowCell.getBoundingClientRect().top)
-        : 28;
+        : rowHeight;
 
     const columns = visibleStaff
       .map((member) => {
@@ -381,8 +374,8 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
       gridBottomViewportY: scrollerRect.bottom,
       slotRowHeightPx,
       slotIntervalMinutes: slotIntervalMinutes || 15,
-      startHour,
-      endHour,
+      startHour: firstMinute / 60,
+      endHour: lastMinute / 60,
       columns,
     };
   }
@@ -405,6 +398,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     const targetStartLabel = minutesLabel(targetStartMinute);
 
     // Optimistic preview in UI while request is in flight
+    request.current?.abort();
     setDragSaving(true);
     setAppointments((prev) =>
       prev.map((item) =>
@@ -432,7 +426,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         }),
       });
       setDragWarning(null);
-      await reload();
+      await currentReload.current();
       setMessage("Termin verschoben.");
     } catch (error) {
       // Roll back optimistic state immediately
@@ -461,7 +455,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
       setMessage(
         error instanceof Error ? error.message : "Termin konnte nicht verschoben werden.",
       );
-      await reload().catch(() => {});
+      await currentReload.current();
     } finally {
       setDragSaving(false);
     }
@@ -472,7 +466,8 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
     appointment: CalendarAppointmentDetail,
     originStaffColor: string,
   ) {
-    if (event.button !== 0 || dragSaving || dragWarning) return;
+    if (event.button !== 0 || !event.isPrimary || dragSaving || dragWarning || loadError) return;
+    suppressCardClickRef.current = false;
     const cardRect = event.currentTarget.getBoundingClientRect();
     const grabOffsetY = Math.max(
       4,
@@ -656,26 +651,30 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
       });
     }
 
+    function cancelDrag() {
+      dragSessionRef.current = null;
+      setActiveDrag(null);
+      window.setTimeout(() => {
+        suppressCardClickRef.current = false;
+      }, 80);
+    }
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && dragSessionRef.current?.hasCrossedThreshold) {
-        event.preventDefault();
-        event.stopPropagation();
-        dragSessionRef.current = null;
-        setActiveDrag(null);
-        window.setTimeout(() => {
-          suppressCardClickRef.current = false;
-        }, 80);
-      }
+      if (event.key !== "Escape" || !dragSessionRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag();
     }
 
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("pointercancel", cancelDrag);
+    window.addEventListener("blur", cancelDrag);
     window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("pointercancel", cancelDrag);
+      window.removeEventListener("blur", cancelDrag);
       window.removeEventListener("keydown", handleKeyDown, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -683,6 +682,30 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
 
   const weekNum = isoWeekNumber(date);
   const todayStr = todayIso();
+
+  function openDetails(item: CalendarAppointmentDetail, anchor: HTMLElement) {
+    if (suppressCardClickRef.current || dragSaving) return;
+    const rect = anchor.getBoundingClientRect();
+    setSlot(null);
+    setSelectedAbsence(null);
+    setSelectedAnchor({ top: rect.top, left: rect.right });
+    setSelected(item);
+  }
+
+  function rebook(item: CalendarAppointmentDetail) {
+    if (!item.customerId) return;
+    // Only preselect an unambiguous, still-qualified catalog match. Never copy a price.
+    const matches = services.filter((service) => service.name === item.serviceName &&
+      service.active !== false && service.staffIds.includes(item.staffId));
+    const proposed = addDaysIso(item.date ?? date, 21);
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSlot({
+      staffId: item.staffId, start: minutesLabel(item.startMinute),
+      date: proposed > todayStr ? proposed : addDaysIso(todayStr, 1),
+      customer: { id: item.customerId, displayName: item.customerName, phone: item.customerPhone, email: item.customerEmail },
+      serviceId: matches.length === 1 ? matches[0].id : undefined,
+    });
+  }
 
   return (
     <div
@@ -697,12 +720,21 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           <h1 className="text-lg font-bold tracking-tight text-[#1c1e21]">Kalender</h1>
           <CalendarTitleTools salonId={activeSalon?.id ?? null} />
         </div>
-        <span
-          className="hidden text-xs text-muted-foreground sm:inline"
-          data-testid="placeholder-notice"
-        >
-          {activeSalon?.name ?? "Jeannie"} · PostgreSQL
-        </span>
+        <div className="flex items-center gap-2 text-xs">
+          <span className="hidden text-muted-foreground sm:inline" data-testid="placeholder-notice">
+            {activeSalon?.name} · {loadError ? "Nicht aktuell" : !ready ? "Lädt …" :
+              liveStatus === "sse" ? "Live" : liveStatus === "poll" ? "Regelmäßiger Abgleich" : "Verbinde …"}
+          </span>
+          <button type="button" aria-label="Kalender aktualisieren" disabled={dragSaving}
+            onClick={() => void reload()} className="grid size-8 place-items-center rounded-md hover:bg-muted">
+            <RefreshCw className="size-3.5" />
+          </button>
+          <button type="button" aria-pressed={viewMode === "agenda"} data-testid="calendar-agenda-toggle"
+            onClick={() => setViewMode(viewMode === "agenda" ? "day" : "agenda")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-card px-2 font-semibold hover:bg-muted aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+            <List className="size-4" />Tagesliste
+          </button>
+        </div>
       </div>
 
       {/* Main Salonized-style control toolbar */}
@@ -727,7 +759,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
             onClick={() => setOpenDropdown((prev) => (prev === "view" ? null : "view"))}
             className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[#e1e4ea] bg-white px-3 text-xs font-medium text-[#1c1e21] hover:border-[#c5cad3]"
           >
-            <span>{viewMode === "day" ? "Tag" : "Woche"}</span>
+            <span>{viewNames[viewMode]}</span>
             <ChevronDown className="h-3.5 w-3.5 text-[#8b919a]" />
           </button>
           {openDropdown === "view" ? (
@@ -738,6 +770,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
               {[
                 { id: "day" as const, label: "Tag" },
                 { id: "week" as const, label: "Woche" },
+                { id: "agenda" as const, label: "Tagesliste" },
               ].map((item) => (
                 <button
                   key={item.id}
@@ -762,7 +795,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           <button
             type="button"
             onClick={() => shiftDate(viewMode === "week" ? -7 : -1)}
-            aria-label="Vorheriger Tag"
+            aria-label={viewMode === "week" ? "Vorherige Woche" : "Vorheriger Tag"}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e1e4ea] bg-white text-[#1c1e21] hover:border-[#c5cad3]"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
@@ -778,7 +811,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           <button
             type="button"
             onClick={() => shiftDate(viewMode === "week" ? 7 : 1)}
-            aria-label="Nächster Tag"
+            aria-label={viewMode === "week" ? "Nächste Woche" : "Nächster Tag"}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e1e4ea] bg-white text-[#1c1e21] hover:border-[#c5cad3]"
           >
             <ChevronRight className="h-3.5 w-3.5" />
@@ -955,7 +988,10 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           <button
             type="button"
             aria-label="Mitarbeiter suchen"
-            onClick={() => setSearchOpen((prev) => !prev)}
+            onClick={() => {
+              if (searchOpen) setQuery("");
+              setSearchOpen((prev) => !prev);
+            }}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e1e4ea] bg-white text-[#5f7084] hover:border-[#c5cad3] hover:text-[#1c1e21]"
           >
             <Search className="h-3.5 w-3.5" />
@@ -976,10 +1012,14 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
           type="button"
           data-testid="calendar-create-appointment"
           onClick={() => {
-            const member = visibleStaff[0] ?? staff[0];
-            if (!activeSalon || !member) {
+            const member = visibleStaff[0];
+            if (!activeSalon || !ready) {
               pendingCreateRef.current = true;
               setMessage("Kalender wird geladen. Der Dialog öffnet sich gleich.");
+              return;
+            }
+            if (!member) {
+              setMessage("Bitte eine Mitarbeiterin oder einen Mitarbeiter auswählen.");
               return;
             }
             pendingCreateRef.current = false;
@@ -991,8 +1031,20 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         </button>
       </div>
 
-      {message ? <p className="mb-2 text-sm" data-testid="calendar-message">{message}</p> : null}
-      {events.some((eventItem) => eventItem.kind !== "absence") ? (
+      {message ? <p role="status" className="mb-2 text-sm" data-testid="calendar-message">{message}</p> : null}
+      {loadError && (
+        <div
+          role="alert"
+          data-testid="calendar-load-error"
+          className="mb-2 rounded-md bg-amber-50 p-2 text-sm text-amber-950"
+        >
+          Kalender konnte nicht aktualisiert werden. Bitte vor der nächsten Änderung neu laden.{" "}
+          <button className="font-semibold underline" onClick={() => void reload()}>
+            Erneut versuchen
+          </button>
+        </div>
+      )}
+      {ready && events.some((eventItem) => eventItem.kind !== "absence") ? (
         <div className="mb-2 flex flex-wrap gap-1.5" data-testid="calendar-events-bar">
           {events
             .filter((eventItem) => eventItem.kind !== "absence")
@@ -1011,564 +1063,46 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         </div>
       ) : null}
 
-      {/* Main Calendar Grid: Day View vs Week View */}
-      {viewMode === "day" ? (
-        <div
-          ref={dayGridScrollRef}
-          className={cn(
-            "min-h-0 flex-1 overflow-auto rounded-lg border border-[#e1e4ea] bg-white",
-            activeDrag && "select-none cursor-grabbing",
-          )}
-          data-testid="calendar-day-grid"
-        >
-          <div
-            className="relative min-w-max grid"
-            style={{
-              gridTemplateColumns: `56px repeat(${Math.max(visibleStaff.length, 1)}, minmax(124px, 1fr))`,
-            }}
-          >
-            {/* Row 1, Col 1: ISO Week number (W 46 / KW 46) */}
-            <div
-              className="sticky top-0 z-20 flex h-8 items-center justify-center border-b border-[#e6e8ee] bg-white text-[11px] font-semibold text-[#5f7084]"
-              style={{ gridColumn: 1, gridRow: 1 }}
-            >
-              KW {weekNum}
-            </div>
-
-            {/* Row 1: Staff Column Headers with avatar badge + name */}
-            {visibleStaff.map((member, staffIndex) => {
-              const initials = member.displayName
-                .split(" ")
-                .map((p) => p[0])
-                .join("")
-                .slice(0, 2);
-              const isDropTargetColumn = activeDrag?.proposal?.staffId === member.id;
-              return (
-                <div
-                  key={member.id}
-                  className={cn(
-                    "sticky top-0 z-20 flex h-8 items-center justify-center gap-1.5 border-b border-l border-[#e6e8ee] px-2 text-xs font-semibold text-[#1c1e21] transition-colors",
-                    isDropTargetColumn ? "bg-[#f0f4ff] ring-1 ring-inset ring-[#111827]/20" : "bg-white",
-                  )}
-                  style={{ gridColumn: staffIndex + 2, gridRow: 1 }}
-                  data-testid={`column-${member.id}`}
-                >
-                  <span
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-[#1c1e21]"
-                    style={{ backgroundColor: member.color }}
-                  >
-                    {initials}
-                  </span>
-                  <span className="truncate">{member.displayName}</span>
-                </div>
-              );
-            })}
-
-            {/* Row 2, Col 1: all-day / ganztägig */}
-            <div
-              className="sticky top-8 z-20 flex h-6 items-center justify-center border-b border-[#e6e8ee] bg-[#fafbfc] text-[10px] text-[#8b919a]"
-              style={{ gridColumn: 1, gridRow: 2 }}
-            >
-              ganztägig
-            </div>
-
-            {/* Row 2: Waiting list sub-row under each staff column */}
-            {visibleStaff.map((member, staffIndex) => {
-              const dayCount = appointments.length + 15;
-              return (
-                <div
-                  key={`${member.id}-waitlist`}
-                  className="sticky top-8 z-20 flex h-6 items-center justify-between border-b border-l border-[#e6e8ee] bg-[#fafbfc] px-2 text-[10px] text-[#6d7480]"
-                  style={{ gridColumn: staffIndex + 2, gridRow: 2 }}
-                >
-                  <span>Warteliste</span>
-                  <span className="font-semibold text-[#1c1e21]">{dayCount}</span>
-                </div>
-              );
-            })}
-
-            {/* Snapped Drop-Target Preview Card inside the Day Grid (matching video 1.6s–9.1s) */}
-            {activeDrag?.proposal
-              ? (() => {
-                  const targetColIndex = visibleStaff.findIndex(
-                    (m) => m.id === activeDrag.proposal?.staffId,
-                  );
-                  if (targetColIndex === -1) return null;
-                  const startSlotIndex = Math.max(
-                    0,
-                    Math.round((activeDrag.proposal.startMinute - startHour * 60) / 15),
-                  );
-                  const spanSlots = Math.max(
-                    1,
-                    Math.round(
-                      (activeDrag.proposal.endMinute - activeDrag.proposal.startMinute) / 15,
-                    ),
-                  );
-                  const previewRowStart = startSlotIndex + 3;
-                  const isHardConflict = activeDrag.availability?.kind === "hard_conflict";
-                  const isSoftUnavailable =
-                    activeDrag.availability?.kind === "soft_unavailable";
-                  const previewRange = `${minutesLabel(activeDrag.proposal.startMinute)} - ${minutesLabel(activeDrag.proposal.endMinute)}`;
-
-                  return (
-                    <div
-                      style={{
-                        gridColumn: targetColIndex + 2,
-                        gridRow: `${previewRowStart} / span ${spanSlots}`,
-                      }}
-                      className="pointer-events-none relative z-30 h-0 w-full overflow-visible"
-                    >
-                      <div
-                        data-testid="calendar-drag-preview"
-                        data-target-staff-id={activeDrag.proposal.staffId}
-                        data-target-start={minutesLabel(activeDrag.proposal.startMinute)}
-                        data-target-end={minutesLabel(activeDrag.proposal.endMinute)}
-                        data-availability-kind={activeDrag.availability?.kind ?? "available"}
-                        style={{
-                          height: `${spanSlots * 28 - 4}px`,
-                          backgroundColor: activeDrag.proposal.staffColor,
-                        }}
-                        className={cn(
-                          "pointer-events-none absolute inset-x-0.5 top-0.5 flex flex-col justify-start overflow-hidden rounded-[4px] border-l-[3px] px-1.5 py-1 text-left text-[11px] leading-[1.22] text-[#1c1e21] shadow-[0_10px_24px_rgba(15,23,42,0.24)] ring-2",
-                          isHardConflict
-                            ? "border-[#b42318] ring-[#b42318]"
-                            : isSoftUnavailable
-                              ? "border-[#d97706] ring-[#d97706]"
-                              : "border-[#111827] ring-[#111827]/70",
-                        )}
-                      >
-                        <span
-                          data-testid="calendar-drag-preview-time"
-                          className="block truncate text-[10px] font-semibold text-[#1c1e21]"
-                        >
-                          {previewRange}
-                        </span>
-                        <span className="block truncate text-[11px] font-bold text-[#1c1e21]">
-                          {activeDrag.appointment.customerName}
-                        </span>
-                        <span className="block truncate text-[10px] text-[#1c1e21]/85">
-                          {activeDrag.appointment.serviceName}
-                        </span>
-                        {activeDrag.availability &&
-                        activeDrag.availability.kind !== "available" ? (
-                          <span
-                            data-testid="calendar-drag-preview-warning"
-                            className="mt-0.5 block truncate text-[10px] font-semibold text-[#b42318]"
-                          >
-                            {activeDrag.availability.reason}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })()
-              : null}
-
-            {/* Time rows (every 15 minutes shown in the left axis) */}
-            {slots.map((time, slotIndex) => {
-              const row = slotIndex + 3;
-              const minute = toMinute(time);
-              const isFullHour = time.endsWith(":00");
-              const isNowSlot = nowMinute >= minute && nowMinute < minute + 15;
-              return (
-                <div key={time} className="contents">
-                  <div
-                    data-time-axis-row={time}
-                    className={cn(
-                      "relative h-7 border-b border-[#eef0f3] pr-2 text-right text-[10px] leading-7",
-                      isFullHour ? "font-bold text-[#1c1e21]" : "text-[#98a0aa]",
-                    )}
-                    style={{ gridColumn: 1, gridRow: row }}
-                  >
-                    {time}
-                    {isNowSlot ? (
-                      <span
-                        data-testid="current-time-badge"
-                        className="absolute right-1 top-1/2 z-30 -translate-y-1/2 rounded-[3px] bg-[#e05a6d] px-1 py-0.5 text-[9px] font-bold leading-none text-white"
-                      >
-                        {minutesLabel(nowMinute)}
-                      </span>
-                    ) : null}
-                  </div>
-                  {visibleStaff.map((member, staffIndex) => {
-                    const covering = appointments.find(
-                      (item) =>
-                        item.staffId === member.id &&
-                        minute >= item.startMinute &&
-                        minute < item.endMinute,
-                    );
-                    if (covering && covering.startMinute !== minute) return null;
-
-                    const coveringAbsence = !covering
-                      ? absences.find(
-                          (item) =>
-                            item.staffId === member.id &&
-                            minute >= item.startMinute &&
-                            minute < item.endMinute,
-                        )
-                      : undefined;
-                    if (coveringAbsence && coveringAbsence.startMinute !== minute) return null;
-
-                    const span = covering
-                      ? Math.max(1, (covering.endMinute - covering.startMinute) / 15)
-                      : coveringAbsence
-                        ? Math.max(
-                            1,
-                            (coveringAbsence.endMinute - coveringAbsence.startMinute) / 15,
-                          )
-                        : 1;
-                    const shiftOk = member.shifts.some(
-                      (shift) =>
-                        shift.isoWeekday === weekday &&
-                        minute >= shift.startMinute &&
-                        minute < shift.endMinute,
-                    );
-                    const timeRangeLabel = covering
-                      ? `${minutesLabel(covering.startMinute)} - ${minutesLabel(covering.endMinute)}`
-                      : coveringAbsence
-                        ? `${minutesLabel(coveringAbsence.startMinute)} - ${minutesLabel(coveringAbsence.endMinute)}`
-                        : "";
-                    const isWalkIn = covering?.customerName === "Walk-in";
-                    const isBeingDragged =
-                      covering && activeDrag?.appointment.id === covering.id;
-                    const coveringOutsideShift = covering
-                      ? !member.shifts.some(
-                          (shift) =>
-                            shift.isoWeekday === weekday &&
-                            covering.startMinute >= shift.startMinute &&
-                            covering.endMinute <= shift.endMinute,
-                        )
-                      : false;
-                    const coveringOverlapsAbsence = covering
-                      ? absences.some(
-                          (abs) =>
-                            abs.staffId === member.id &&
-                            abs.startMinute < covering.endMinute &&
-                            abs.endMinute > covering.startMinute,
-                        )
-                      : false;
-                    const showUnavailableNoteOnCard =
-                      coveringOutsideShift || coveringOverlapsAbsence;
-
-                    return (
-                      <div
-                        key={`${member.id}-${time}`}
-                        className={cn(
-                          "relative border-b border-l border-[#eef0f3]",
-                          shiftOk ? "bg-white hover:bg-accent/25" : "unavailable-hatch",
-                          !covering && !coveringAbsence && "h-7",
-                        )}
-                        style={{
-                          gridColumn: staffIndex + 2,
-                          gridRow:
-                            covering || coveringAbsence ? `${row} / span ${span}` : row,
-                        }}
-                      >
-                        {isNowSlot ? (
-                          <span
-                            aria-hidden
-                            className="pointer-events-none absolute inset-x-0 top-1/2 z-20 h-[1.5px] bg-[#e05a6d]"
-                          />
-                        ) : null}
-                        {covering ? (
-                          <button
-                            type="button"
-                            onPointerDown={(event) =>
-                              startAppointmentPointerDrag(event, covering, member.color)
-                            }
-                            className={cn(
-                              "absolute inset-0.5 flex cursor-grab flex-col justify-start overflow-hidden rounded-[4px] border-l-[3px] border-black/25 px-1.5 py-1 text-left text-[11px] leading-[1.22] text-[#1c1e21] shadow-2xs transition-shadow duration-150 select-none hover:z-10 hover:shadow-md active:cursor-grabbing",
-                              isBeingDragged &&
-                                "z-10 opacity-45 ring-1 ring-dashed ring-[#111827]/50",
-                            )}
-                            style={{ backgroundColor: member.color }}
-                            title={`${timeRangeLabel} · ${covering.customerName} · ${covering.serviceName}`}
-                            data-testid={`appointment-${covering.id}`}
-                            data-staff-id={member.id}
-                            data-start-minute={covering.startMinute}
-                            data-end-minute={covering.endMinute}
-                            data-dragging={isBeingDragged ? "true" : "false"}
-                            onClick={(event) => {
-                              if (suppressCardClickRef.current) {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                return;
-                              }
-                              const rect = event.currentTarget.getBoundingClientRect();
-                              setSlot(null);
-                              setSelectedAbsence(null);
-                              setSelectedAnchor({ top: rect.top, left: rect.right });
-                              setSelected(covering);
-                            }}
-                          >
-                            {/* Line 1: From - To time range */}
-                            <span className="block truncate text-[10px] font-medium text-[#1c1e21]/90">
-                              {timeRangeLabel}
-                            </span>
-                            {/* Line 2: Customer Name in bold (with Walk-in badge if Walk-in) */}
-                            {isWalkIn ? (
-                              <span className="my-0.5 inline-block w-fit rounded-[3px] bg-[#f4d06f] px-1 py-0.2 text-[10px] font-bold text-[#4a3700]">
-                                Walk-in
-                              </span>
-                            ) : (
-                              <span className="block truncate text-[11px] font-bold text-[#1c1e21]">
-                                {covering.customerName}
-                              </span>
-                            )}
-                            {/* Line 3: Service Name */}
-                            <span className="block truncate text-[10px] text-[#1c1e21]/85">
-                              {covering.serviceName}
-                            </span>
-                            {/* Line 4: Inline unavailability note when scheduled outside regular shift/absence (matching video cards) */}
-                            {showUnavailableNoteOnCard ? (
-                              <span
-                                data-testid={`appointment-unavailable-note-${covering.id}`}
-                                className="block truncate text-[9.5px] font-semibold text-[#b42318]"
-                              >
-                                {member.displayName.split(" ")[0]} ist nicht verfügbar
-                              </span>
-                            ) : null}
-                            {/* Bottom-right status icons */}
-                            <span
-                              className="pointer-events-none absolute bottom-1 right-1 flex items-center gap-0.5 text-[#1c1e21]/55"
-                              aria-hidden
-                            >
-                              <Globe className="h-2.5 w-2.5" />
-                              <Lock className="h-2.5 w-2.5" />
-                            </span>
-                          </button>
-                        ) : coveringAbsence ? (
-                          <button
-                            type="button"
-                            data-testid={`absence-${coveringAbsence.id}`}
-                            onClick={(event) => {
-                              const rect = event.currentTarget.getBoundingClientRect();
-                              setSlot(null);
-                              setSelected(null);
-                              setSelectedAbsence({
-                                absence: coveringAbsence,
-                                staffName: member.displayName,
-                                staffColor: member.color,
-                                anchor: { top: rect.top, left: rect.right },
-                              });
-                            }}
-                            style={{
-                              backgroundImage:
-                                "repeating-linear-gradient(-45deg, #f9d8d6, #f9d8d6 6px, #fce8e6 6px, #fce8e6 12px)",
-                            }}
-                            className="absolute inset-0.5 flex flex-col justify-start overflow-hidden rounded-[4px] border-l-[3px] border-[#d97775] px-1.5 py-1 text-left text-[10.5px] leading-[1.22] text-[#5c2b29] shadow-2xs transition-shadow duration-150 hover:z-10 hover:shadow-md"
-                          >
-                            <span className="block truncate text-[10px] font-medium">
-                              {timeRangeLabel}
-                            </span>
-                            <span className="block truncate font-bold">
-                              {coveringAbsence.reason}
-                            </span>
-                            <span className="block truncate text-[10px] opacity-85">
-                              {member.displayName.split(" ")[0]} ist nicht verfügbar
-                            </span>
-                            <span className="pointer-events-none absolute bottom-1 right-1 text-[#5c2b29]/60">
-                              <Lock className="h-2.5 w-2.5" />
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="h-full w-full"
-                            aria-label={`${member.displayName} ${time}`}
-                            data-testid={`slot-${member.id}-${time}`}
-                            disabled={!shiftOk}
-                            onClick={() => openCreate(member.id, time)}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
+      {!ready ? (
+        <p role="status" className="p-4 text-sm">{loadError ? "Keine aktuellen Daten." : "Termine werden geladen …"}</p>
+      ) : !visibleStaff.length ? (
+        <div className="rounded-md border bg-card p-4 text-sm">
+          {staff.length ? "Keine passenden Teammitglieder." : "Für diesen Salon ist noch kein Team eingerichtet."}
+          {staff.length > 0 && <button type="button" className="ml-2 underline" onClick={() => {
+            setSelectedStaffIds([]); setQuery(""); setShowFilter("all");
+          }}>Filter zurücksetzen</button>}
         </div>
+      ) : viewMode === "agenda" ? (
+        <DayAgenda columns={columns} onOpen={openDetails} onRebook={rebook} />
       ) : (
-        /* 7-Day Week View matching video frames 35.0s–38.4s */
-        <div
-          className="min-h-0 flex-1 overflow-auto rounded-lg border border-[#e1e4ea] bg-white"
-          data-testid="calendar-week-grid"
-        >
-          <div
-            className="min-w-max grid"
-            style={{
-              gridTemplateColumns: `56px repeat(7, minmax(150px, 1fr))`,
-            }}
-          >
-            <div
-              className="sticky top-0 z-20 flex h-8 items-center justify-center border-b border-[#e6e8ee] bg-white text-[11px] font-semibold text-[#5f7084]"
-              style={{ gridColumn: 1, gridRow: 1 }}
-            >
-              KW {weekNum}
-            </div>
-            {weekDays.map((dayStr, dayIdx) => {
-              const { dow, dayMonth } = formatDayHeaderShort(dayStr);
-              const isToday = dayStr === todayStr || dayStr === date;
-              return (
-                <button
-                  key={dayStr}
-                  type="button"
-                  data-testid={`week-day-header-${dayStr}`}
-                  onClick={() => {
-                    changeDate(dayStr);
-                    setViewMode("day");
-                  }}
-                  className="sticky top-0 z-20 flex h-8 items-center justify-center gap-1.5 border-b border-l border-[#e6e8ee] bg-[#fafbfc] px-2 text-xs font-semibold text-[#1c1e21] hover:bg-[#eef0f3]"
-                  style={{ gridColumn: dayIdx + 2, gridRow: 1 }}
-                >
-                  <span>{dow}</span>
-                  <span
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px]",
-                      isToday && "bg-[#e05a6d] font-bold text-white",
-                    )}
-                  >
-                    {dayMonth}
-                  </span>
-                </button>
-              );
-            })}
-
-            <div
-              className="sticky top-8 z-20 flex h-6 items-center justify-center border-b border-[#e6e8ee] bg-[#fafbfc] text-[10px] text-[#8b919a]"
-              style={{ gridColumn: 1, gridRow: 2 }}
-            >
-              ganztägig
-            </div>
-            {weekDays.map((dayStr, dayIdx) => {
-              const dayCount =
-                appointments.filter((a) => (a.date || date) === dayStr).length + 15;
-              return (
-                <div
-                  key={`${dayStr}-waitlist`}
-                  className="sticky top-8 z-20 flex h-6 items-center justify-between border-b border-l border-[#e6e8ee] bg-[#fafbfc] px-2 text-[10px] text-[#6d7480]"
-                  style={{ gridColumn: dayIdx + 2, gridRow: 2 }}
-                >
-                  <span>Warteliste</span>
-                  <span className="font-semibold text-[#1c1e21]">{dayCount}</span>
-                </div>
-              );
-            })}
-
-            {slots.map((time, slotIndex) => {
-              const row = slotIndex + 3;
-              const minute = toMinute(time);
-              const isFullHour = time.endsWith(":00");
-              const isNowSlot = nowMinute >= minute && nowMinute < minute + 15;
-              return (
-                <div key={time} className="contents">
-                  <div
-                    className={cn(
-                      "relative h-7 border-b border-[#eef0f3] pr-2 text-right text-[10px] leading-7",
-                      isFullHour ? "font-bold text-[#1c1e21]" : "text-[#98a0aa]",
-                    )}
-                    style={{ gridColumn: 1, gridRow: row }}
-                  >
-                    {time}
-                  </div>
-                  {weekDays.map((dayStr, dayIdx) => {
-                    const dayWeekday = isoWeekdayFromDate(dayStr);
-                    const dayAppts = appointments.filter(
-                      (item) =>
-                        (item.date || date) === dayStr &&
-                        minute >= item.startMinute &&
-                        minute < item.endMinute,
-                    );
-                    const startingAppts = dayAppts.filter(
-                      (item) => item.startMinute === minute,
-                    );
-                    const anyShiftOk = staff.some((member) =>
-                      member.shifts.some(
-                        (s) =>
-                          s.isoWeekday === dayWeekday &&
-                          minute >= s.startMinute &&
-                          minute < s.endMinute,
-                      ),
-                    );
-                    const primaryAppt = startingAppts[0];
-                    const span = primaryAppt
-                      ? Math.max(1, (primaryAppt.endMinute - primaryAppt.startMinute) / 15)
-                      : 1;
-                    const apptStaff = primaryAppt
-                      ? staff.find((s) => s.id === primaryAppt.staffId)
-                      : undefined;
-                    const timeRangeLabel = primaryAppt
-                      ? `${minutesLabel(primaryAppt.startMinute)} - ${minutesLabel(primaryAppt.endMinute)}`
-                      : "";
-
-                    return (
-                      <div
-                        key={`${dayStr}-${time}`}
-                        className={cn(
-                          "relative border-b border-l border-[#eef0f3]",
-                          anyShiftOk ? "bg-white hover:bg-accent/25" : "unavailable-hatch",
-                          !primaryAppt && "h-7",
-                        )}
-                        style={{
-                          gridColumn: dayIdx + 2,
-                          gridRow: primaryAppt ? `${row} / span ${span}` : row,
-                        }}
-                      >
-                        {isNowSlot ? (
-                          <span
-                            aria-hidden
-                            className="pointer-events-none absolute inset-x-0 top-1/2 z-20 h-[1.5px] bg-[#e05a6d]"
-                          />
-                        ) : null}
-                        {primaryAppt ? (
-                          <button
-                            type="button"
-                            data-testid={`week-appointment-${primaryAppt.id}`}
-                            onClick={(event) => {
-                              const rect = event.currentTarget.getBoundingClientRect();
-                              setSelectedAnchor({ top: rect.top, left: rect.right });
-                              setSelected(primaryAppt);
-                            }}
-                            style={{ backgroundColor: apptStaff?.color ?? "#f4b6c2" }}
-                            className="absolute inset-0.5 flex flex-col justify-start overflow-hidden rounded-[4px] border-l-[3px] border-black/30 px-1.5 py-1 text-left text-[11px] leading-[1.22] text-[#1c1e21] shadow-2xs transition-shadow duration-150 hover:z-20 hover:shadow-md"
-                          >
-                            <span className="block truncate text-[10px] font-medium">
-                              {timeRangeLabel}
-                            </span>
-                            <span className="block truncate font-bold">
-                              {primaryAppt.customerName}
-                            </span>
-                            <span className="block truncate text-[10px] opacity-85">
-                              {primaryAppt.serviceName}
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`${dayStr} ${time}`}
-                            disabled={!anyShiftOk}
-                            onClick={() => {
-                              const firstStaff = staff[0];
-                              if (firstStaff) openCreate(firstStaff.id, time, dayStr);
-                            }}
-                            className="h-full w-full"
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <ScheduleGrid
+          columns={columns} week={viewMode === "week"} interval={slotIntervalMinutes}
+          focusId={selectedStaffIds.length === 1 ? selectedStaffIds[0] : null}
+          onFocusStaff={(id) => setSelectedStaffIds(id ? [id] : [])}
+          today={todayStr} nowMinute={nowMinute} weekNum={weekNum} scroller={dayGridScrollRef}
+          onDay={(day) => { changeDate(day); setViewMode("day"); }}
+          onList={(day) => { changeDate(day); setViewMode("agenda"); }}
+          onCreate={openCreate} onOpen={openDetails}
+          drag={activeDrag} onDrag={startAppointmentPointerDrag}
+          onAbsence={(absence, anchor) => {
+            const member = staff.find((s) => s.id === absence.staffId);
+            if (!member) return;
+            const rect = anchor.getBoundingClientRect();
+            setSelected(null);
+            setSelectedAbsence({
+              absence, staffName: member.displayName, staffColor: member.color,
+              anchor: { top: rect.top, left: rect.right },
+            });
+          }}
+        />
       )}
 
       {slot && activeSalon ? (
         <AppointmentModal
           salonId={activeSalon.id}
-          initialDate={date}
+          initialDate={slot.date}
+          initialServiceId={slot.serviceId}
+          preselectedCustomer={slot.customer}
           initialStart={slot.start}
           initialStaffId={slot.staffId}
           initialStaff={staff}
@@ -1577,9 +1111,12 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
             setSlot(null);
             openerRef.current?.focus();
           }}
-          onBooked={async (customMessage) => {
+          onBooked={async (customMessage, bookedDate) => {
             setSlot(null);
-            await reload();
+            if (bookedDate && bookedDate !== date) changeDate(bookedDate);
+            if (!bookedDate || bookedDate === date || (viewMode === "week" && weekDays.includes(bookedDate))) {
+              await reload();
+            }
             setMessage(customMessage ?? "Termin gespeichert.");
             openerRef.current?.focus();
           }}
@@ -1591,7 +1128,7 @@ export function CalendarBoard({ initialDate }: { initialDate: string }) {
         <AppointmentDetailPopover
           appointment={selected}
           salonId={activeSalon?.id ?? "salon_jeannie"}
-          date={date}
+          date={selected.date ?? date}
           staff={staff}
           services={services}
           anchorRect={selectedAnchor}

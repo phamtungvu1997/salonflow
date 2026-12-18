@@ -13,6 +13,8 @@ test.describe("Video-Driven Marketing Module Reconstruction (Slices A–D + Dyna
 
     // Login as Owner
     await page.goto("/anmelden");
+    await page.getByTestId("login-email").fill("owner@salonflow.example");
+    await page.getByTestId("login-password").fill("salonflow-dev");
     await page.getByTestId("login-submit").click();
     await expect(page).toHaveURL(/\/kalender/);
 

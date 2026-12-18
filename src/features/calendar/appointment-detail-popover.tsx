@@ -45,6 +45,8 @@ export type CalendarAppointmentDetail = {
   endMinute: number;
   version: number;
   status?: string;
+  bookingGroupId?: string | null;
+  groupGuestCount?: number | null;
 };
 
 export type CalendarStaffMember = {
@@ -791,6 +793,18 @@ export function AppointmentDetailPopover({
             <Tag className="h-3.5 w-3.5 shrink-0 text-[#6d7480]" />
             <span>{formatPrice(priceCents)}</span>
           </div>
+          {appointment.bookingGroupId ? (
+            <p
+              data-testid="appointment-group-hint"
+              className="rounded-md bg-[#eef3fb] px-2 py-1.5 text-[11px] font-medium text-[#1c3a6e]"
+            >
+              Teil einer Gruppe
+              {appointment.groupGuestCount ? ` (${appointment.groupGuestCount} Personen)` : ""}.
+              {appointment.notes?.includes("Gruppenrabatt")
+                ? " Gruppenrabatt ist im Preis enthalten."
+                : ""}
+            </p>
+          ) : null}
         </div>
 
         {/* Inline Start-Time Reschedule Row (preserves e2e/booking.spec.ts testid contract) */}

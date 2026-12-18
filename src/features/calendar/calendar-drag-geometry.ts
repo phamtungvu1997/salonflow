@@ -95,7 +95,7 @@ export function resolveCalendarDropTarget(
 
   const minMinute = metrics.startHour * 60;
   const maxEndMinute = metrics.endHour * 60;
-  const safeDuration = Math.max(metrics.slotIntervalMinutes, durationMinutes);
+  const safeDuration = durationMinutes > 0 ? durationMinutes : metrics.slotIntervalMinutes;
   const maxStartMinute = Math.max(minMinute, maxEndMinute - safeDuration);
 
   const unclampedStartMinute = minMinute + rawSlotIndex * metrics.slotIntervalMinutes;

@@ -1,6 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
-import { createAppointment, dayBounds } from "./booking";
+import {
+  applyGroupDiscount,
+  createAppointment,
+  createGroupAppointment,
+  dayBounds,
+  GROUP_DISCOUNT_MIN_GUESTS,
+  GROUP_DISCOUNT_PERCENT,
+} from "./booking";
 import { quoteOnlineServicePrice } from "./marketing-price";
 import type { Db } from "./db";
 import { recordOutbox } from "./outbox";
@@ -1179,6 +1186,239 @@ export async function submitPublicBooking(
     end: matchingSlot.end,
     durationMinutes: service.durationMinutes,
     priceCents: quoted.priceCents,
+  };
+}
+
+export type PublicGroupGuestInput = {
+  serviceId: string;
+  staffId?: string | null;
+  date: string;
+  start: string;
+  firstName: string;
+  lastName: string;
+  email?: string;
+  phone?: string;
+  notes?: string;
+};
+
+export async function submitPublicGroupBooking(
+  sql: Db,
+  input: {
+    token: string;
+    guests: PublicGroupGuestInput[];
+    discountCode?: string;
+    newsletterOptIn?: boolean;
+    privacyAccepted: boolean;
+    idempotencyKey?: string;
+    now?: Date;
+  },
+) {
+  if (!input.privacyAccepted) {
+    throw new BookingError(
+      422,
+      "privacy_required",
+      "Bitte bestätigen Sie die Datenschutzhinweise.",
+    );
+  }
+  if (input.guests.length < GROUP_DISCOUNT_MIN_GUESTS) {
+    throw new BookingError(
+      422,
+      "group_size",
+      `Eine Gruppe braucht mindestens ${GROUP_DISCOUNT_MIN_GUESTS} Personen.`,
+    );
+  }
+  if (input.guests.length > 12) {
+    throw new BookingError(422, "group_size", "Eine Gruppe darf höchstens 12 Personen haben.");
+  }
+
+  const { link, rules, services, staff } = await resolvePublicBookingCatalog(sql, input.token);
+  if (rules.bookingOption === "requests") {
+    throw new BookingError(
+      422,
+      "group_requests",
+      "Gruppenbuchungen sind im Anfragemodus noch nicht verfügbar. Bitte buchen Sie einzeln oder wechseln Sie auf Direktbuchung.",
+    );
+  }
+
+  const actorRows = await sql<{ user_id: string }[]>`
+    SELECT user_id FROM user_salon_roles
+    WHERE salon_id = ${link.salonId}
+    ORDER BY CASE role WHEN 'owner' THEN 1 WHEN 'manager' THEN 2 ELSE 3 END
+    LIMIT 1
+  `;
+  const actorUserId = actorRows[0]?.user_id ?? "user_owner";
+
+  const prepared: {
+    staffId: string;
+    serviceId: string;
+    date: string;
+    start: string;
+    displayName: string;
+    customerId?: string;
+    notes?: string;
+    basePriceCents: number;
+    serviceName: string;
+    staffName: string;
+    end: string;
+    durationMinutes: number;
+    priceCents: number;
+  }[] = [];
+
+  const codeIds = new Set<string>();
+
+  for (const guest of input.guests) {
+    const firstName = guest.firstName.trim();
+    const lastName = guest.lastName.trim();
+    const displayName = `${firstName} ${lastName}`.trim();
+    if (!firstName || !lastName) {
+      throw new BookingError(422, "customer_fields", "Vor- und Nachname sind für jede Person erforderlich.");
+    }
+    const service = services.find((sv) => sv.id === guest.serviceId);
+    if (!service) {
+      throw new BookingError(
+        422,
+        "service_not_allowed",
+        "Diese Leistung ist über diesen Buchungslink nicht verfügbar.",
+      );
+    }
+    const availability = await computePublicAvailableSlots(sql, {
+      token: input.token,
+      date: guest.date,
+      serviceId: guest.serviceId,
+      staffId: guest.staffId,
+      now: input.now,
+    });
+    const matchingSlot = availability.slots.find((sl) => sl.start === guest.start);
+    if (!matchingSlot || matchingSlot.availableStaffIds.length === 0) {
+      throw new BookingError(
+        409,
+        "conflict",
+        `Für ${displayName} ist ${guest.start} Uhr nicht mehr frei.`,
+      );
+    }
+    const chosenStaffId =
+      guest.staffId && guest.staffId !== "any"
+        ? matchingSlot.availableStaffIds.find((id) => id === guest.staffId)
+        : matchingSlot.availableStaffIds[0];
+    if (!chosenStaffId) {
+      throw new BookingError(409, "conflict", `Keine freie Mitarbeiterin für ${displayName}.`);
+    }
+    const chosenStaff = staff.find((st) => st.id === chosenStaffId);
+    if (!chosenStaff) {
+      throw new BookingError(422, "staff_not_allowed", "Mitarbeiterin nicht verfügbar.");
+    }
+
+    const email = guest.email?.trim().toLowerCase() || null;
+    const phone = guest.phone?.trim() ? normalizePhone(guest.phone.trim()) : null;
+    let customerId: string | undefined;
+    if (email) {
+      const byEmail = await sql<{ id: string }[]>`
+        SELECT id FROM customers
+        WHERE home_salon_id = ${link.salonId} AND email IS NOT NULL AND lower(email) = ${email}
+        ORDER BY created_at ASC
+        LIMIT 1
+      `;
+      customerId = byEmail[0]?.id;
+    }
+    if (!customerId && phone) {
+      const byPhone = await sql<{ id: string }[]>`
+        SELECT id FROM customers
+        WHERE home_salon_id = ${link.salonId}
+          AND phone_normalized IS NOT NULL
+          AND phone_normalized = ${phone}
+        ORDER BY created_at ASC
+        LIMIT 1
+      `;
+      customerId = byPhone[0]?.id;
+    }
+    if (!customerId) {
+      customerId = `cust_${randomUUID()}`;
+      await sql`
+        INSERT INTO customers (
+          id, home_salon_id, display_name, first_name, last_name, email, phone_normalized, newsletter_opt_in
+        ) VALUES (
+          ${customerId},
+          ${link.salonId},
+          ${displayName},
+          ${firstName},
+          ${lastName},
+          ${email},
+          ${phone},
+          ${Boolean(input.newsletterOptIn)}
+        )
+      `;
+    }
+
+    const quoted = await quoteOnlineServicePrice(sql, {
+      salonId: link.salonId,
+      catalogCents: service.priceCents,
+      slotStart: zonedDateTimeToUtc(guest.date, guest.start),
+      slotDate: guest.date,
+      discountCode: input.discountCode,
+    });
+    if (quoted.codeId) codeIds.add(quoted.codeId);
+    const priceCents = applyGroupDiscount(quoted.priceCents, input.guests.length);
+    prepared.push({
+      staffId: chosenStaff.id,
+      serviceId: service.id,
+      date: guest.date,
+      start: guest.start,
+      displayName,
+      customerId,
+      notes: guest.notes?.trim() || undefined,
+      basePriceCents: quoted.priceCents,
+      serviceName: service.name,
+      staffName: chosenStaff.displayName,
+      end: matchingSlot.end,
+      durationMinutes: service.durationMinutes,
+      priceCents,
+    });
+  }
+
+  for (const codeId of codeIds) {
+    await sql`
+      UPDATE discount_codes
+      SET used_count = used_count + 1
+      WHERE id = ${codeId} AND salon_id = ${link.salonId}
+    `;
+  }
+
+  const group = await createGroupAppointment(sql, actorUserId, {
+    salonId: link.salonId,
+    source: "online",
+    idempotencyKey: input.idempotencyKey,
+    guests: prepared.map((guest) => ({
+      staffId: guest.staffId,
+      serviceId: guest.serviceId,
+      date: guest.date,
+      start: guest.start,
+      customerId: guest.customerId,
+      displayName: guest.displayName,
+      notes: guest.notes
+        ? `[Online-Buchung] ${guest.notes}`
+        : "[Online-Buchung]",
+      basePriceCents: guest.basePriceCents,
+    })),
+  });
+
+  return {
+    mode: "confirmed" as const,
+    bookingGroupId: group.bookingGroupId,
+    discountPercent: GROUP_DISCOUNT_PERCENT,
+    referenceCode: `SFG-${group.bookingGroupId.slice(-6).toUpperCase()}`,
+    salonName: rules.salonName,
+    totalPriceCents: prepared.reduce((sum, guest) => sum + guest.priceCents, 0),
+    guests: prepared.map((guest, index) => ({
+      appointmentId: group.appointmentIds[index] ?? null,
+      displayName: guest.displayName,
+      serviceName: guest.serviceName,
+      staffName: guest.staffName,
+      date: guest.date,
+      start: guest.start,
+      end: guest.end,
+      durationMinutes: guest.durationMinutes,
+      priceCents: guest.priceCents,
+    })),
   };
 }
 
