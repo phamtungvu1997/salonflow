@@ -3,6 +3,7 @@
 import { LogOut, Menu, Moon, Search, Sun } from "lucide-react";
 import { usePathname } from "next/navigation";
 
+import { PinSwitch } from "@/features/auth/pin-switch";
 import { clearDeskCache } from "@/features/calendar/offline-day-cache";
 import { useEffect, useState } from "react";
 
@@ -160,6 +161,7 @@ function AppShellInner({ children }: AppShellProps) {
               </button>
             </div>
             <span className="hidden max-w-36 truncate text-xs font-medium sm:block">{userName}</span>
+            <PinSwitch />
             <button
               type="button"
               data-testid="logout"
@@ -187,7 +189,7 @@ function AppShellInner({ children }: AppShellProps) {
 
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
-  if (pathname === "/anmelden") {
+  if (pathname === "/anmelden" || pathname === "/setup") {
     return <main className="grid min-h-dvh place-items-center bg-background p-4">{children}</main>;
   }
   if (isPublicBookingPath(pathname) || pathname.startsWith("/spike/")) {

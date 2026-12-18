@@ -1,23 +1,46 @@
 {
   "timezone": "Europe/Berlin",
+  "currency": "EUR",
+  "note": "Fictional service menu for Jeannie, Juliet and Heide. Prices are informational estimates in cents. No customer records.",
   "salons": [
     {
       "id": "salon_jeannie",
       "name": "Jeannie Nagelstudio",
       "city": "Hamburg",
-      "bundesland": "DE-HH"
+      "bundesland": "DE-HH",
+      "services": [
+        { "name": "Maniküre Klassisch", "durationMinutes": 45, "priceCents": 3200, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Gellack", "durationMinutes": 60, "priceCents": 4200, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Auffüllen", "durationMinutes": 50, "priceCents": 3800, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Nageldesign", "durationMinutes": 75, "priceCents": 5500, "bufferAfterMinutes": 15, "category": "Design" },
+        { "name": "Pediküre", "durationMinutes": 60, "priceCents": 4500, "bufferAfterMinutes": 15, "category": "Pediküre", "resourceType": "pedi_chair" }
+      ]
     },
     {
       "id": "salon_juliet",
       "name": "Juliet – Salon de Beauté",
       "city": "Hamburg",
-      "bundesland": "DE-HH"
+      "bundesland": "DE-HH",
+      "services": [
+        { "name": "Maniküre Klassisch", "durationMinutes": 45, "priceCents": 3400, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Gellack", "durationMinutes": 60, "priceCents": 4400, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Auffüllen", "durationMinutes": 50, "priceCents": 3900, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Nageldesign", "durationMinutes": 80, "priceCents": 5800, "bufferAfterMinutes": 15, "category": "Design" },
+        { "name": "Pediküre", "durationMinutes": 60, "priceCents": 4700, "bufferAfterMinutes": 15, "category": "Pediküre", "resourceType": "pedi_chair" }
+      ]
     },
     {
       "id": "salon_heide",
       "name": "Heide",
       "city": "Heide",
-      "bundesland": "DE-SH"
+      "bundesland": "DE-SH",
+      "services": [
+        { "name": "Maniküre Klassisch", "durationMinutes": 45, "priceCents": 3000, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Gellack", "durationMinutes": 60, "priceCents": 4000, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Auffüllen", "durationMinutes": 50, "priceCents": 3600, "bufferAfterMinutes": 10, "category": "Maniküre" },
+        { "name": "Nageldesign", "durationMinutes": 75, "priceCents": 5200, "bufferAfterMinutes": 15, "category": "Design" },
+        { "name": "Pediküre", "durationMinutes": 60, "priceCents": 4300, "bufferAfterMinutes": 15, "category": "Pediküre", "resourceType": "pedi_chair" }
+      ]
     }
   ]
 }
