@@ -19,11 +19,13 @@ export async function GET(
       formula_color: string | null;
       formula_notes: string | null;
     }[]>`
-      SELECT s.id AS service_id, i.staff_id, a.notes, c.formula_color, c.formula_notes
+      SELECT ss.service_id, i.staff_id, a.notes, c.formula_color, c.formula_notes
       FROM appointments a
       JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
       JOIN customers c ON c.id = a.customer_id AND c.home_salon_id = ${salonId}
       LEFT JOIN services s ON lower(s.name) = lower(i.title_snapshot) AND s.active
+      LEFT JOIN salon_services ss
+        ON ss.service_id = s.id AND ss.salon_id = a.salon_id AND ss.active
       WHERE a.customer_id = ${id}
         AND a.salon_id = ${salonId}
         AND a.status <> 'cancelled'

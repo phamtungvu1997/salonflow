@@ -2,6 +2,8 @@
 
 import { FormEvent, useState } from "react";
 
+import { clearDeskCache } from "@/features/calendar/offline-day-cache";
+
 export function PinSwitch() {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"switch" | "save">("switch");
@@ -36,6 +38,7 @@ export function PinSwitch() {
       setSaved(true);
       return;
     }
+    await clearDeskCache();
     window.location.assign("/kalender");
   }
 
