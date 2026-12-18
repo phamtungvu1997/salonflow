@@ -1,6 +1,6 @@
 "use client";
 
-import { Menu, Moon, Search, Sun } from "lucide-react";
+import { LogOut, Menu, Moon, Search, Sun } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
@@ -32,7 +32,22 @@ function AppShellInner({ children }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [themeTone, setThemeTone] = useState<"light" | "dim">("light");
-  const { activeSalon } = useSalon();
+  const { activeSalon, userName } = useSalon();
+  const [logoutState, setLogoutState] = useState<"idle" | "pending" | "failed">("idle");
+
+  async function signOut() {
+    setLogoutState("pending");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("logout");
+      const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("salonflow-login") : null;
+      channel?.postMessage("logout");
+      channel?.close();
+      window.location.replace("/anmelden");
+    } catch {
+      setLogoutState("failed");
+    }
+  }
 
   useEffect(() => {
     const saved = window.localStorage.getItem("salonflow-theme");
@@ -62,7 +77,7 @@ function AppShellInner({ children }: AppShellProps) {
   }, []);
 
   return (
-    <div className="flex min-h-screen min-w-0 overflow-x-hidden bg-background">
+    <div className={cn("flex min-w-0 overflow-x-hidden bg-background", pathname === "/kalender" ? "h-dvh" : "min-h-screen")}>
       {mobileOpen ? (
         <button
           type="button"
@@ -139,24 +154,23 @@ function AppShellInner({ children }: AppShellProps) {
                 <Moon className="h-3.5 w-3.5" />
               </button>
             </div>
-            <a
-              href="/anmelden"
-              aria-label="Anmelden"
-              className="rounded-md border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+            <span className="hidden max-w-36 truncate text-xs font-medium sm:block">{userName}</span>
+            <button
+              type="button"
+              data-testid="logout"
+              aria-label="Abmelden"
+              title={`${userName} abmelden`}
+              disabled={logoutState === "pending"}
+              onClick={signOut}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-2 text-xs hover:bg-muted"
             >
-              <span className="hidden sm:inline">Anmelden</span>
-              <span className="sm:hidden">Login</span>
-            </a>
-            <span
-              className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground"
-              title="Angemeldet"
-            >
-              Vu
-            </span>
+              <LogOut aria-hidden className="size-4" /><span className="hidden lg:inline">Abmelden</span>
+            </button>
+            {logoutState === "failed" && <span role="alert" className="text-xs text-destructive">Abmeldung fehlgeschlagen.</span>}
           </div>
         </header>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto p-3 md:p-4">
-          <div key={pathname} className="page-enter flex min-h-0 flex-1 flex-col">
+          <div key={`${pathname}:${activeSalon?.id}`} className="page-enter flex min-h-0 flex-1 flex-col">
             {children}
           </div>
         </main>
@@ -168,7 +182,10 @@ function AppShellInner({ children }: AppShellProps) {
 
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
-  if (isPublicBookingPath(pathname)) {
+  if (pathname === "/anmelden") {
+    return <main className="grid min-h-dvh place-items-center bg-background p-4">{children}</main>;
+  }
+  if (isPublicBookingPath(pathname) || pathname.startsWith("/spike/")) {
     return <>{children}</>;
   }
   return (

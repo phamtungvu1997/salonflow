@@ -88,6 +88,10 @@ The Studio plan is 59,00 €. Two active staff seats are included. Each further 
 
 **Freigeben** on a booking request creates the appointment through the engine and applies the current last-minute or dynamic window. Card payment stays off.
 
+## Group bookings (15% ab 3 Personen)
+
+Staff **Termin erstellen** and public `/b/{token}` can add Freundinnen. From three people in one save, the booking engine creates one `booking_group` and linked appointments; each charged snapshot is 85% of the pre-group price (online: after marketing quote, then group discount). Two people never get the group rule. A conflict on any guest rolls the whole group back. Calendar chips show **Gruppe**; Berichte use the discounted snapshots; Kundinnen history lists each guest’s appointment.
+
 ## Kundendialog
 
 The section is named **Kundendialog** and lives at `/ki-rezeption`. The first screen is an owner dashboard: conversations by channel, open hints, recent dialogs, and bookings waiting for approval. **Neues Gespräch** opens the chat. Live WhatsApp, Instagram, and TikTok sending stays off until those flags are explicitly enabled.

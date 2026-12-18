@@ -19,6 +19,7 @@ Schema already started in M04 (`src/db`). Still missing before NS-017 can pass: 
 | Create service / eligibility (SF-015, SF-017) | catalog + `staff_services` | Booking search for qualified staff only | Change past snapshots |
 | Edit service price/duration (SF-016) | catalog rows | New bookings only | Mutate `appointment_services` snapshots |
 | Create booking (SF-018–SF-023, SF-047) | appointment, ordered items, allocations, audit, idempotency | Calendar cell, customer history, dashboard counts, outbox | Partial rows on 409 |
+| Create group booking (3+ guests, 15% off) | `booking_groups` + N appointments/`appointment_services`/allocations in **one** transaction; each guest may resolve/create a customer | Calendar chips show `bookingGroupId` + „Gruppe“; each guest’s customer history lists their discounted snapshot; reports use `price_cents_snapshot`; search finds guests by name with optional „Gruppe“ hint; outbox invalidates peers | UI-trusted totals; partial group on conflict; inventing availability in the client |
 | Move / version clash (SF-024, SF-048) | new allocations + `version++` | Live views for permitted salons | Keep optimistic UI after 409 |
 | Cancel / no-show (SF-025–SF-027) | status + audit; cancel releases active allocations | Slot becomes free; history remains | Treat price snapshots as collected revenue |
 | Customer create inside booking (SF-020) | customer then appointment in **one** transaction | Customer search and appointment link | Orphan customer if booking rolls back — same transaction |

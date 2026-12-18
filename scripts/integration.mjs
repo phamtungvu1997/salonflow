@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { databaseUrl, startLocalPostgres } from "./postgres-local.mjs";
+process.env.SALONFLOW_TEST_DB = `salonflow_integration_${Date.now()}`;
+process.env.REMOTE_DATABASE = "0";
+const { closeTestDatabase, startLocalPostgres } = await import("./postgres-local.mjs");
 
-await startLocalPostgres();
-process.env.DATABASE_URL = databaseUrl();
+const pg = await startLocalPostgres();
 
 async function run(command) {
   const child = spawn(command, {
@@ -12,15 +13,14 @@ async function run(command) {
   });
   const code = await new Promise((resolve) => child.on("exit", resolve));
   if ((code ?? 1) !== 0) {
-    process.exit(code ?? 1);
+    throw new Error(`${command} failed (${code})`);
   }
 }
 
-// Fresh CI clusters have no schema; local .pgdata may already be migrated.
-await run("node scripts/migrate.mjs");
-await run("node scripts/seed.mjs");
-await run("npx vitest run --config vitest.integration.config.ts");
-
-// Keep the embedded Postgres cluster running for later CI steps (Playwright).
-// process.exit is required because EmbeddedPostgres otherwise holds the event loop.
-process.exit(0);
+try {
+  await run("node scripts/migrate.mjs");
+  await run("node scripts/seed.mjs");
+  await run("npx vitest run --config vitest.integration.config.ts");
+} finally {
+  await closeTestDatabase(pg);
+}

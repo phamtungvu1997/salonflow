@@ -4,7 +4,7 @@ import { Maximize2, Minimize2, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { api } from "@/features/booking/api";
+import { api, ApiError } from "@/features/booking/api";
 import { isoWeekdayFromDate, minutesLabel, toMinute } from "@/features/calendar/calendar-date";
 import { subscribeServiceCatalogUpdates } from "@/features/services/service-catalog-sync";
 import { cn } from "@/lib/utils";
@@ -13,10 +13,19 @@ import { AppointmentNotes } from "./appointment-notes";
 import { AppointmentServiceRow, type ServiceLine } from "./appointment-service-row";
 import { AppointmentSummary } from "./appointment-summary";
 import { availabilitySlots } from "./availability";
+import { BookingRetry } from "./booking-retry";
 import { CalendarEventTabForm } from "./calendar-event-tab-form";
 import { CustomerSearchPanel } from "./customer-search-panel";
 import { DateTimeSection, type ExtraDateSlot } from "./date-time-section";
+import { GroupGuestsPanel, type GroupGuestDraft } from "./group-guests-panel";
 import type { BusyRange, ModalCustomer, ModalService, ModalStaff } from "./types";
+
+const GROUP_DISCOUNT_RATE = 0.15;
+const GROUP_DISCOUNT_MIN_GUESTS = 3;
+
+function applyGroupDiscountLocal(cents: number): number {
+  return Math.round(cents * (1 - GROUP_DISCOUNT_RATE));
+}
 
 const tabs = [
   { id: "appointment", label: "Termin", title: "Termin erstellen" },
@@ -38,6 +47,7 @@ export function AppointmentModal({
   initialDate,
   initialStart,
   initialStaffId,
+  initialServiceId = "",
   initialStaff,
   services: initialServices,
   preselectedCustomer = null,
@@ -48,11 +58,12 @@ export function AppointmentModal({
   initialDate: string;
   initialStart: string;
   initialStaffId: string;
+  initialServiceId?: string;
   initialStaff: ModalStaff[];
   services: ModalService[];
   preselectedCustomer?: ModalCustomer | null;
   onClose: () => void;
-  onBooked: (message?: string) => Promise<void>;
+  onBooked: (message?: string, bookedDate?: string) => Promise<void>;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLFormElement>(null);
@@ -70,8 +81,10 @@ export function AppointmentModal({
   const [tab, setTab] = useState<TabId>("appointment");
   const [expanded, setExpanded] = useState(false);
   const [catalogServices, setCatalogServices] = useState<ModalService[]>(initialServices);
-  const [serviceId, setServiceId] = useState("");
-  const [durationMinutes, setDurationMinutes] = useState(0);
+  const [serviceId, setServiceId] = useState(initialServiceId);
+  const [durationMinutes, setDurationMinutes] = useState(
+    () => initialServices.find((item) => item.id === initialServiceId)?.durationMinutes ?? 0,
+  );
   const [durationManuallyEdited, setDurationManuallyEdited] = useState(false);
   const [staffId, setStaffId] = useState(initialStaffId);
   const [extraLines, setExtraLines] = useState<ServiceLine[]>([]);
@@ -81,7 +94,9 @@ export function AppointmentModal({
   const [repeatEnabled, setRepeatEnabled] = useState(false);
   const [repeatWeeks, setRepeatWeeks] = useState(1);
   const [staff, setStaff] = useState<ModalStaff[]>(initialStaff);
-  const [busy, setBusy] = useState<BusyRange[]>([]);
+  const [availability, setAvailability] = useState<{
+    date: string; busy: BusyRange[]; interval?: number;
+  } | null>(null);
   const [allCustomers, setAllCustomers] = useState<ModalCustomer[]>([]);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ModalCustomer[]>([]);
@@ -96,9 +111,13 @@ export function AppointmentModal({
   const [resourceId, setResourceId] = useState("");
   const [openList, setOpenList] = useState<string | null>(null);
   const [availabilityOpen, setAvailabilityOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [availabilityRevision, setAvailabilityRevision] = useState(0);
+  const [error, setError] = useState<string | ApiError | null>(null);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const saveInFlight = useRef(false);
+  const retryRef = useRef<BookingRetry | null>(null);
+  const [groupGuests, setGroupGuests] = useState<GroupGuestDraft[]>([]);
 
   useEffect(() => {
     setCatalogServices(initialServices);
@@ -210,20 +229,30 @@ export function AppointmentModal({
     let cancelled = false;
     api<{
       staff: ModalStaff[];
-      appointments: { staffId: string; startMinute: number; endMinute: number }[];
+      appointments: BusyRange[];
+      absences?: BusyRange[];
+      calendarSettings?: { slotIntervalMinutes: number };
     }>(`/api/calendar?salonId=${salonId}&date=${date}`)
       .then((body) => {
         if (cancelled) return;
         setStaff(body.staff.filter((member) => !member.displayName.startsWith("Archiv ")));
-        setBusy(body.appointments);
+        setAvailability({
+          date, busy: [...body.appointments, ...(body.absences ?? [])],
+          interval: body.calendarSettings?.slotIntervalMinutes,
+        });
       })
-      .catch((reason: Error) => {
-        if (!cancelled) setError(reason.message);
+      .catch(() => {
+        if (!cancelled) {
+          setAvailability(null);
+          setError(
+            (current) => current ?? "Verfügbarkeiten konnten nicht geladen werden. Bitte Verbindung prüfen.",
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [salonId, date]);
+  }, [salonId, date, availabilityRevision]);
 
   useEffect(() => {
     let cancelled = false;
@@ -272,24 +301,48 @@ export function AppointmentModal({
 
   const slots = useMemo(
     () =>
-      availabilitySlots({
+      availability?.date !== date ? [] : availabilitySlots({
         shifts: staff.find((member) => member.id === staffId)?.shifts ?? [],
         weekday: isoWeekdayFromDate(date),
         durationMinutes: effectiveDuration || 45,
-        busy,
+        busy: availability.busy,
+        interval: availability.interval,
         staffId,
       }),
-    [staff, staffId, date, effectiveDuration, busy],
+    [staff, staffId, date, effectiveDuration, availability],
   );
 
   const totalDuration =
     effectiveDuration + extraLines.reduce((sum, line) => sum + (line.durationMinutes || 0), 0);
-  const totalPriceCents =
+  const primaryPriceCents =
     (service?.priceCents ?? 0) +
     extraLines.reduce((sum, line) => {
       const extraSvc = catalogServices.find((item) => item.id === line.serviceId);
       return sum + (extraSvc?.priceCents ?? 0);
     }, 0);
+  const guestsPriceCents = groupGuests.reduce((sum, guest) => {
+    const guestService = catalogServices.find((item) => item.id === guest.serviceId);
+    return sum + (guestService?.priceCents ?? 0);
+  }, 0);
+  const groupGuestCount = 1 + groupGuests.length;
+  const isGroupBooking = groupGuestCount >= GROUP_DISCOUNT_MIN_GUESTS;
+  const preDiscountCents = primaryPriceCents + guestsPriceCents;
+  const totalPriceCents = isGroupBooking
+    ? applyGroupDiscountLocal(primaryPriceCents) +
+      groupGuests.reduce((sum, guest) => {
+        const guestService = catalogServices.find((item) => item.id === guest.serviceId);
+        return sum + applyGroupDiscountLocal(guestService?.priceCents ?? 0);
+      }, 0)
+    : preDiscountCents;
+  const groupSaveReady =
+    !isGroupBooking ||
+    groupGuests.every(
+      (guest) =>
+        guest.displayName.trim().length > 0 &&
+        Boolean(guest.serviceId) &&
+        Boolean(guest.staffId) &&
+        Boolean(guest.start),
+    );
 
   const end = totalDuration > 0 ? minutesLabel(toMinute(start) + totalDuration) : null;
 
@@ -307,37 +360,9 @@ export function AppointmentModal({
     }
   }
 
-  async function resolveCustomerId(): Promise<string> {
-    if (selected?.id) return selected.id;
-    const typedName = (adding ? newName : query).trim();
-    if (typedName.length > 0 && !walkIn) {
-      const existingMatch = allCustomers.find(
-        (c) => c.displayName.toLocaleLowerCase("de") === typedName.toLocaleLowerCase("de"),
-      );
-      if (existingMatch) return existingMatch.id;
-      const created = await api<{ customerId: string }>("/api/customers", {
-        method: "POST",
-        body: JSON.stringify({ salonId, displayName: typedName }),
-      });
-      return created.customerId;
-    }
-    const existingWalkIn = allCustomers.find((customer) => customer.displayName === "Walk-in");
-    if (existingWalkIn) return existingWalkIn.id;
-    const found = await api<{ customers: ModalCustomer[] }>(
-      `/api/customers?salonId=${salonId}&q=Walk-in`,
-    );
-    const match = found.customers.find((customer) => customer.displayName === "Walk-in");
-    if (match) return match.id;
-    const created = await api<{ customerId: string }>("/api/customers", {
-      method: "POST",
-      body: JSON.stringify({ salonId, displayName: "Walk-in" }),
-    });
-    return created.customerId;
-  }
-
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (tab !== "appointment" || saving) return;
+    if (tab !== "appointment" || saveInFlight.current) return;
 
     const chosenServiceId =
       serviceId ||
@@ -363,10 +388,60 @@ export function AppointmentModal({
       return;
     }
 
+    if (isGroupBooking) {
+      if (!groupSaveReady) {
+        setError("Bitte für jede Person Name, Leistung, Mitarbeiterin und Startzeit angeben.");
+        return;
+      }
+      if (extraLines.length > 0 || extraDates.length > 0 || repeatEnabled) {
+        setError("Gruppenbuchungen unterstützen keine Zusatzleistungen, Extra-Tage oder Wiederholung.");
+        return;
+      }
+    }
+
+    saveInFlight.current = true;
     setSaving(true);
     setError(null);
     try {
-      const customerId = await resolveCustomerId();
+      const retry = (retryRef.current ??= new BookingRetry());
+      const postBooking = retry.beginAttempt();
+      if (isGroupBooking) {
+        const primaryName =
+          selected?.displayName ||
+          (adding ? newName.trim() : query.trim()) ||
+          (walkIn ? "Walk-in" : "");
+        const guestsPayload = [
+          {
+            customerId: selected?.id,
+            displayName: selected?.id ? undefined : primaryName || "Walk-in",
+            serviceId: chosenServiceId,
+            staffId: chosenStaffId,
+            date,
+            start,
+            notes: notes.trim() || undefined,
+            resourceId: resourceId || undefined,
+          },
+          ...groupGuests.map((guest) => ({
+            displayName: guest.displayName.trim(),
+            serviceId: guest.serviceId,
+            staffId: guest.staffId,
+            date,
+            start: guest.start,
+          })),
+        ];
+        await postBooking({
+          salonId,
+          notes: notes.trim() || undefined,
+          guests: guestsPayload,
+        });
+        await onBooked("Gruppenbuchung gespeichert.", date);
+        return;
+      }
+
+      const typedName = (adding ? newName : query).trim();
+      const customerId =
+        selected?.id ||
+        (await retry.resolveCustomerId(salonId, walkIn || !typedName ? "Walk-in" : typedName, allCustomers));
 
       const datesToBook: { date: string; start: string }[] = [
         { date, start },
@@ -377,47 +452,46 @@ export function AppointmentModal({
       }
 
       for (const slotTarget of datesToBook) {
-        await api("/api/appointments", {
-          method: "POST",
-          body: JSON.stringify({
-            salonId,
-            staffId: chosenStaffId,
-            customerId,
-            serviceId: chosenServiceId,
-            date: slotTarget.date,
-            start: slotTarget.start,
-            notes: notes.trim() || undefined,
-            idempotencyKey: crypto.randomUUID(),
-            resourceId: resourceId || undefined,
-          }),
-        });
+        const primary = {
+          salonId,
+          staffId: chosenStaffId,
+          customerId,
+          serviceId: chosenServiceId,
+          date: slotTarget.date,
+          start: slotTarget.start,
+          notes: notes.trim() || undefined,
+          resourceId: resourceId || undefined,
+        };
+        await postBooking(primary);
 
         let cursorMinutes = toMinute(slotTarget.start) + (chosenService?.durationMinutes ?? 45);
         for (const extra of extraLines) {
           if (!extra.serviceId) continue;
           const extraSvc = catalogServices.find((item) => item.id === extra.serviceId);
-          await api("/api/appointments", {
-            method: "POST",
-            body: JSON.stringify({
-              salonId,
-              staffId: extra.staffId || chosenStaffId,
-              customerId,
-              serviceId: extra.serviceId,
-              date: slotTarget.date,
-              start: minutesLabel(cursorMinutes),
-              notes: notes.trim() || undefined,
-              idempotencyKey: crypto.randomUUID(),
-              resourceId: resourceId || undefined,
-            }),
+          await postBooking({
+            ...primary,
+            staffId: extra.staffId || chosenStaffId,
+            serviceId: extra.serviceId,
+            start: minutesLabel(cursorMinutes),
           });
           cursorMinutes += extraSvc?.durationMinutes ?? extra.durationMinutes ?? 45;
         }
       }
 
-      await onBooked("Termin gespeichert.");
+      await onBooked("Termin gespeichert.", date);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Termin konnte nicht gespeichert werden.");
+      if (reason instanceof ApiError && reason.status === 409) {
+        setError(reason);
+        setAvailabilityRevision((revision) => revision + 1);
+      } else if (reason instanceof ApiError && reason.status < 500) {
+        setError(reason.message);
+      } else {
+        setError(
+          "Speicherung nicht bestätigt. Bitte Verbindung prüfen und mit unveränderten Angaben erneut speichern.",
+        );
+      }
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
   }
@@ -634,6 +708,33 @@ export function AppointmentModal({
                     </select>
                   </label>
                 ) : null}
+                <GroupGuestsPanel
+                  guests={groupGuests}
+                  services={catalogServices}
+                  staff={staff}
+                  openList={openList}
+                  onOpenList={setOpenList}
+                  onAdd={() =>
+                    setGroupGuests((prev) => [
+                      ...prev,
+                      {
+                        key: crypto.randomUUID(),
+                        displayName: "",
+                        serviceId: serviceId || catalogServices[0]?.id || "",
+                        staffId: staffId || staff[0]?.id || "",
+                        start,
+                      },
+                    ])
+                  }
+                  onUpdate={(key, patch) =>
+                    setGroupGuests((prev) =>
+                      prev.map((guest) => (guest.key === key ? { ...guest, ...patch } : guest)),
+                    )
+                  }
+                  onRemove={(key) =>
+                    setGroupGuests((prev) => prev.filter((guest) => guest.key !== key))
+                  }
+                />
                 <AppointmentNotes value={notes} onChange={setNotes} />
               </div>
             </div>
@@ -676,14 +777,23 @@ export function AppointmentModal({
                   setResults([]);
                 }}
               />
+              {error instanceof ApiError ? (
+                <p role="status" className="px-4 py-2 text-sm text-[#b42318]">
+                  {error.code === "idempotency_mismatch"
+                    ? "Bitte vor einem neuen Versuch die Buchung im Kalender prüfen."
+                    : "Bitte Verfügbarkeiten prüfen und eine andere Uhrzeit oder Mitarbeiterin wählen."}
+                </p>
+              ) : null}
               <AppointmentSummary
                 date={date}
                 start={start}
                 end={end}
                 priceCents={totalPriceCents}
+                preDiscountCents={isGroupBooking ? preDiscountCents : null}
+                groupGuestCount={groupGuestCount}
                 saving={saving}
-                disabled={false}
-                error={error}
+                disabled={!groupSaveReady}
+                error={error instanceof ApiError ? error.message : error}
               />
             </div>
           </div>

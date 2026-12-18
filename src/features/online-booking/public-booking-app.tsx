@@ -73,6 +73,18 @@ type PublicSlot = {
   availableStaffIds: string[];
 };
 
+type GroupConfirmationGuest = {
+  appointmentId: string | null;
+  displayName: string;
+  serviceName: string;
+  staffName: string;
+  date: string;
+  start: string;
+  end: string;
+  durationMinutes: number;
+  priceCents: number;
+};
+
 type ConfirmationResult = {
   mode: "confirmed" | "request";
   referenceCode: string;
@@ -86,7 +98,29 @@ type ConfirmationResult = {
   end: string;
   durationMinutes: number;
   priceCents: number;
+  bookingGroupId?: string;
+  discountPercent?: number;
+  totalPriceCents?: number;
+  guests?: GroupConfirmationGuest[];
 };
+
+type FriendDraft = {
+  key: string;
+  firstName: string;
+  lastName: string;
+  serviceId: string;
+  staffId: string;
+  start: string;
+  slots: PublicSlot[];
+  loadingSlots: boolean;
+};
+
+const GROUP_DISCOUNT_RATE = 0.15;
+const GROUP_DISCOUNT_MIN = 3;
+
+function applyGroupDiscountLocal(cents: number): number {
+  return Math.round(cents * (1 - GROUP_DISCOUNT_RATE));
+}
 
 function formatPriceDe(cents: number): string {
   return `${(cents / 100).toFixed(2).replace(".", ",")} €`;
@@ -142,6 +176,7 @@ export function PublicBookingApp({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
+  const [friends, setFriends] = useState<FriendDraft[]>([]);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -232,6 +267,98 @@ export function PublicBookingApp({
     void loadSlots();
   }, [loadSlots]);
 
+  const friendSlotKey = useMemo(
+    () =>
+      friends
+        .map((friend) => `${friend.key}:${friend.serviceId}:${friend.staffId}`)
+        .join("|"),
+    [friends],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const entries = friendSlotKey
+      ? friendSlotKey.split("|").map((entry) => {
+          const [key, serviceId, staffId] = entry.split(":");
+          return { key, serviceId: serviceId || "", staffId: staffId || "" };
+        })
+      : [];
+    for (const friend of entries) {
+      if (!friend.serviceId || !selectedDate) continue;
+      void (async () => {
+        setFriends((prev) =>
+          prev.map((item) =>
+            item.key === friend.key ? { ...item, loadingSlots: true } : item,
+          ),
+        );
+        try {
+          const params = new URLSearchParams({
+            date: selectedDate,
+            serviceId: friend.serviceId,
+            staffId: friend.staffId || "any",
+          });
+          const res = await fetch(
+            `/api/public/booking/${encodeURIComponent(token)}?${params.toString()}`,
+          );
+          const body = (await res.json()) as {
+            availability?: { slots: PublicSlot[] };
+          };
+          if (cancelled) return;
+          const nextSlots = body.availability?.slots ?? [];
+          setFriends((prev) =>
+            prev.map((item) =>
+              item.key === friend.key
+                ? {
+                    ...item,
+                    slots: nextSlots,
+                    loadingSlots: false,
+                    start: nextSlots.some((slot) => slot.start === item.start) ? item.start : "",
+                  }
+                : item,
+            ),
+          );
+        } catch {
+          if (cancelled) return;
+          setFriends((prev) =>
+            prev.map((item) =>
+              item.key === friend.key
+                ? { ...item, slots: [], loadingSlots: false, start: "" }
+                : item,
+            ),
+          );
+        }
+      })();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [token, selectedDate, friendSlotKey]);
+
+  const groupPeopleCount = 1 + friends.length;
+  const isGroupBooking = groupPeopleCount >= GROUP_DISCOUNT_MIN;
+  const friendsReady =
+    friends.length === 0 ||
+    friends.every(
+      (friend) =>
+        friend.firstName.trim() &&
+        friend.lastName.trim() &&
+        friend.serviceId &&
+        friend.start,
+    );
+  const preDiscountCents =
+    (selectedService?.priceCents ?? 0) +
+    friends.reduce((sum, friend) => {
+      const service = services.find((item) => item.id === friend.serviceId);
+      return sum + (service?.priceCents ?? 0);
+    }, 0);
+  const groupTotalCents = isGroupBooking
+    ? applyGroupDiscountLocal(selectedService?.priceCents ?? 0) +
+      friends.reduce((sum, friend) => {
+        const service = services.find((item) => item.id === friend.serviceId);
+        return sum + applyGroupDiscountLocal(service?.priceCents ?? 0);
+      }, 0)
+    : preDiscountCents;
+
   // Notify parent page when embedded in an iframe so host can adjust height safely.
   useEffect(() => {
     if (!embedded || typeof window === "undefined") return;
@@ -254,9 +381,102 @@ export function PublicBookingApp({
       setSubmitError("Bitte wählen Sie Leistung, Datum und eine freie Uhrzeit aus.");
       return;
     }
+    if (isGroupBooking && !friendsReady) {
+      setSubmitError("Bitte für jede Freundin Name, Leistung und Uhrzeit angeben.");
+      return;
+    }
+    if (isGroupBooking && waitlistIntent) {
+      setSubmitError("Gruppenbuchungen können nicht auf die Warteliste gesetzt werden.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
     try {
+      if (isGroupBooking) {
+        const guestsPayload = [
+          {
+            serviceId: selectedServiceId,
+            staffId: rules?.allowStaffChoice ? selectedStaffId : "any",
+            date: selectedDate,
+            start: selectedSlot,
+            firstName,
+            lastName,
+            email,
+            phone,
+            notes: notes.trim() || undefined,
+          },
+          ...friends.map((friend) => ({
+            serviceId: friend.serviceId,
+            staffId: friend.staffId || "any",
+            date: selectedDate,
+            start: friend.start,
+            firstName: friend.firstName.trim(),
+            lastName: friend.lastName.trim(),
+            email,
+            phone,
+          })),
+        ];
+        const res = await fetch(`/api/public/booking/${encodeURIComponent(token)}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            intent: "group",
+            guests: guestsPayload,
+            discountCode: discountCode.trim() || undefined,
+            newsletterOptIn: rules?.allowNewsletter ? newsletterOptIn : false,
+            privacyAccepted,
+            // Keep under the public API's 120-character idempotency limit while still
+            // fingerprinting the same party, day and slot selection for safe retries.
+            idempotencyKey: [
+              "pg",
+              token.slice(-16),
+              selectedDate,
+              selectedSlot,
+              email.trim().toLowerCase().slice(0, 32),
+              friends.map((friend) => `${friend.serviceId.slice(-6)}:${friend.start}`).join("_"),
+            ]
+              .join("|")
+              .slice(0, 120),
+          }),
+        });
+        const body = (await res.json()) as {
+          error?: string;
+          booking?: ConfirmationResult & {
+            bookingGroupId?: string;
+            totalPriceCents?: number;
+            guests?: GroupConfirmationGuest[];
+          };
+        };
+        if (!res.ok || !body.booking) {
+          setSubmitError(
+            body.error ??
+              "Die Gruppenbuchung konnte nicht abgeschlossen werden. Bitte prüfen Sie Ihre Auswahl.",
+          );
+          return;
+        }
+        const firstGuest = body.booking.guests?.[0];
+        setConfirmation({
+          mode: "confirmed",
+          referenceCode: body.booking.referenceCode,
+          appointmentId: firstGuest?.appointmentId ?? null,
+          requestId: null,
+          salonName: body.booking.salonName,
+          serviceName: firstGuest?.serviceName ?? selectedService?.name ?? "",
+          staffName: firstGuest?.staffName ?? "",
+          date: firstGuest?.date ?? selectedDate,
+          start: firstGuest?.start ?? selectedSlot,
+          end: firstGuest?.end ?? "",
+          durationMinutes: firstGuest?.durationMinutes ?? selectedService?.durationMinutes ?? 0,
+          priceCents: body.booking.totalPriceCents ?? groupTotalCents,
+          bookingGroupId: body.booking.bookingGroupId,
+          discountPercent: body.booking.discountPercent,
+          totalPriceCents: body.booking.totalPriceCents,
+          guests: body.booking.guests,
+        });
+        setFriends([]);
+        return;
+      }
+
       const res = await fetch(`/api/public/booking/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -315,7 +535,7 @@ export function PublicBookingApp({
         }
         return;
       }
-      if (rules?.allowMultiService && extraServiceId) {
+      if (rules?.allowMultiService && extraServiceId && friends.length === 0) {
         const primary = services.find((service) => service.id === selectedServiceId);
         const [hour, minute] = selectedSlot.split(":").map(Number);
         const total = (hour ?? 0) * 60 + (minute ?? 0) + (primary?.durationMinutes ?? 0);
@@ -337,7 +557,7 @@ export function PublicBookingApp({
             city: rules.requestAddress ? city : undefined,
             birthDate: rules.requestBirthDate ? birthDate : undefined,
             notes,
-          discountCode: discountCode.trim() || undefined,
+            discountCode: discountCode.trim() || undefined,
             newsletterOptIn: false,
             privacyAccepted,
             idempotencyKey: `pub_${token}_${selectedDate}_${extraStart}_${extraServiceId}_${email.trim().toLowerCase()}`,
@@ -447,13 +667,43 @@ export function PublicBookingApp({
           ) : null}
           {rules.showPrice ? (
             <div className="flex justify-between">
-              <span className="text-slate-500">Preis</span>
+              <span className="text-slate-500">
+                {confirmation.guests?.length ? "Gesamtpreis" : "Preis"}
+              </span>
               <span className="font-bold text-slate-900">
-                {formatPriceDe(confirmation.priceCents)}
+                {formatPriceDe(confirmation.totalPriceCents ?? confirmation.priceCents)}
               </span>
             </div>
           ) : null}
+          {confirmation.discountPercent ? (
+            <p className="pt-1 text-[11px] font-medium text-emerald-800">
+              Gruppenrabatt −{confirmation.discountPercent}% angewendet
+            </p>
+          ) : null}
         </div>
+
+        {confirmation.guests && confirmation.guests.length > 0 ? (
+          <ul
+            className="mt-4 space-y-2 rounded-xl border border-slate-200 bg-white p-3"
+            data-testid="public-group-confirmation-list"
+          >
+            {confirmation.guests.map((guest, index) => (
+              <li
+                key={`${guest.displayName}-${guest.start}-${index}`}
+                className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs"
+              >
+                <p className="font-semibold text-slate-900">{guest.displayName}</p>
+                <p className="text-slate-600">
+                  {guest.serviceName} · {guest.staffName}
+                </p>
+                <p className="text-slate-600">
+                  {formatDateDe(guest.date)} · {guest.start}–{guest.end} Uhr
+                  {rules.showPrice ? ` · ${formatPriceDe(guest.priceCents)}` : ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        ) : null}
 
         <div className="mt-4 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-[11px] text-slate-500">
           Hinweis: In der Entwicklungsumgebung werden keine externen E-Mails oder SMS versendet; Ihr Termin ist direkt in der SalonFlow-Datenbank gespeichert.
@@ -766,6 +1016,203 @@ export function PublicBookingApp({
             )}
           </section>
 
+          <section
+            className="p-5 sm:p-6 space-y-3"
+            style={{ order: 3.5 }}
+            data-testid="public-step-group"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Freundinnen mitbringen</h2>
+                <p className="text-[11px] text-slate-500">
+                  Ab 3 Personen 15% auf alle Termine
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="public-group-add"
+                onClick={() =>
+                  setFriends((prev) => [
+                    ...prev,
+                    {
+                      key: crypto.randomUUID(),
+                      firstName: "",
+                      lastName: "",
+                      serviceId: selectedServiceId || services[0]?.id || "",
+                      staffId: selectedStaffId === "any" ? "" : selectedStaffId,
+                      start: "",
+                      slots: [],
+                      loadingSlots: false,
+                    },
+                  ])
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                Freundin hinzufügen
+              </button>
+            </div>
+            {isGroupBooking ? (
+              <p
+                data-testid="public-group-discount-hint"
+                className="rounded-lg bg-emerald-50 px-3 py-2 text-[11px] font-medium text-emerald-900"
+              >
+                Gruppenrabatt aktiv: {formatPriceDe(preDiscountCents)} →{" "}
+                {formatPriceDe(groupTotalCents)} für {groupPeopleCount} Personen
+              </p>
+            ) : null}
+            {friends.map((friend, index) => {
+              const friendService = services.find((item) => item.id === friend.serviceId);
+              return (
+                <div
+                  key={friend.key}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                  data-testid={`public-group-friend-${index}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Person {index + 2}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFriends((prev) => prev.filter((item) => item.key !== friend.key))
+                      }
+                      className="text-[11px] font-semibold text-rose-700"
+                    >
+                      Entfernen
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      value={friend.firstName}
+                      onChange={(event) =>
+                        setFriends((prev) =>
+                          prev.map((item) =>
+                            item.key === friend.key
+                              ? { ...item, firstName: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                      placeholder="Vorname"
+                      data-testid={`public-group-first-${index}`}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                    <input
+                      value={friend.lastName}
+                      onChange={(event) =>
+                        setFriends((prev) =>
+                          prev.map((item) =>
+                            item.key === friend.key
+                              ? { ...item, lastName: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                      placeholder="Nachname"
+                      data-testid={`public-group-last-${index}`}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <select
+                    value={friend.serviceId}
+                    onChange={(event) =>
+                      setFriends((prev) =>
+                        prev.map((item) =>
+                          item.key === friend.key
+                            ? { ...item, serviceId: event.target.value, start: "" }
+                            : item,
+                        ),
+                      )
+                    }
+                    data-testid={`public-group-service-${index}`}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    {services.map((service) => (
+                      <option key={service.id} value={service.id}>
+                        {service.name}
+                        {rules.showPrice ? ` · ${formatPriceDe(service.priceCents)}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {rules.allowStaffChoice ? (
+                    <select
+                      value={friend.staffId || "any"}
+                      onChange={(event) =>
+                        setFriends((prev) =>
+                          prev.map((item) =>
+                            item.key === friend.key
+                              ? {
+                                  ...item,
+                                  staffId:
+                                    event.target.value === "any" ? "" : event.target.value,
+                                  start: "",
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                      data-testid={`public-group-staff-${index}`}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="any">Keine Mitarbeiterpräferenz</option>
+                      {staff
+                        .filter((member) =>
+                          friendService
+                            ? friendService.eligibleStaffIds.includes(member.id)
+                            : true,
+                        )
+                        .map((member) => (
+                          <option key={member.id} value={member.id}>
+                            {member.displayName}
+                          </option>
+                        ))}
+                    </select>
+                  ) : null}
+                  {friend.loadingSlots ? (
+                    <p className="text-[11px] text-slate-500">Zeiten werden geladen…</p>
+                  ) : friend.slots.length === 0 ? (
+                    <p className="text-[11px] text-amber-800">
+                      Keine freien Zeiten für diese Auswahl.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                      {friend.slots.map((slot) => {
+                        const active = friend.start === slot.start;
+                        return (
+                          <button
+                            key={slot.start}
+                            type="button"
+                            data-testid={`public-group-slot-${index}-${slot.start}`}
+                            onClick={() =>
+                              setFriends((prev) =>
+                                prev.map((item) =>
+                                  item.key === friend.key
+                                    ? { ...item, start: slot.start }
+                                    : item,
+                                ),
+                              )
+                            }
+                            style={
+                              active ? { backgroundColor: accentColor, color: "#fff" } : undefined
+                            }
+                            className={`rounded-lg border px-2 py-1.5 text-center text-[11px] font-semibold ${
+                              active
+                                ? "border-transparent"
+                                : "border-slate-200 bg-white text-slate-800"
+                            }`}
+                          >
+                            {slot.start}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+
           {/* Customer details + GDPR */}
           <section className="p-5 sm:p-6 space-y-3" style={{ order: 4 }} data-testid="public-step-customer">
             <h2 className="text-sm font-bold text-slate-900">Ihre Kontaktdaten</h2>
@@ -930,16 +1377,23 @@ export function PublicBookingApp({
 
             <button
               type="submit"
-              disabled={submitting || !selectedServiceId || !selectedSlot}
+              disabled={
+                submitting ||
+                !selectedServiceId ||
+                !selectedSlot ||
+                (isGroupBooking && !friendsReady)
+              }
               data-testid="public-booking-submit"
               style={{ backgroundColor: accentColor }}
               className="w-full rounded-xl px-5 py-3 text-xs font-bold text-white shadow-xs hover:opacity-95 disabled:opacity-50"
             >
               {submitting
                 ? "Wird geprüft & gespeichert…"
-                : rules.bookingOption === "requests"
-                  ? "Terminanfrage absenden"
-                  : "Termin verbindlich buchen"}
+                : isGroupBooking
+                  ? `Gruppenbuchung (${groupPeopleCount}) · ${formatPriceDe(groupTotalCents)}`
+                  : rules.bookingOption === "requests"
+                    ? "Terminanfrage absenden"
+                    : "Termin verbindlich buchen"}
             </button>
 
             <div className="flex items-center justify-between pt-2 text-[11px] text-slate-400">

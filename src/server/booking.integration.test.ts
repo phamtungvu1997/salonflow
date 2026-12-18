@@ -4,9 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   cancelAppointment,
   createAppointment,
+  createGroupAppointment,
   listSalonStaffColumns,
   rescheduleAppointment,
 } from "./booking";
+import { bookingKeys } from "./booking-retry";
 import { closeSql, getSql } from "./db";
 import { BookingError, zonedDateTimeToUtc } from "./time";
 
@@ -80,6 +82,23 @@ async function countAllocations(staffId: string, activeOnly = false) {
 function expectHttp409(reason: unknown, code: string) {
   expect(reason).toBeInstanceOf(BookingError);
   expect(reason).toMatchObject({ status: 409, code });
+}
+
+async function expectCreateEffects(ids: string[]) {
+  const sql = getSql();
+  const [counts] = await sql`
+    SELECT
+      (SELECT count(*)::int FROM appointment_services WHERE appointment_id = ANY(${ids})) AS items,
+      (SELECT count(*)::int FROM resource_allocations WHERE appointment_id = ANY(${ids})) AS allocations,
+      (SELECT count(*)::int FROM appointment_audit
+        WHERE appointment_id = ANY(${ids}) AND action = 'create') AS audits,
+      (SELECT count(*)::int FROM outbox_events
+        WHERE aggregate_id = ANY(${ids}) AND event_type = 'appointment.created') AS events,
+      (SELECT count(*)::int FROM idempotency_keys WHERE appointment_id = ANY(${ids})) AS receipts
+  `;
+  expect(counts).toEqual({
+    items: ids.length, allocations: ids.length, audits: ids.length, events: ids.length, receipts: 1,
+  });
 }
 
 describe.skipIf(!process.env.DATABASE_URL)("NS-017 booking engine", () => {
@@ -289,6 +308,82 @@ describe.skipIf(!process.env.DATABASE_URL)("NS-017 booking engine", () => {
       createAppointment(sql, actor, { ...input, idempotencyKey: loserKey }),
     ).rejects.toMatchObject({ status: 409, code: "conflict" });
   });
+
+  it("SF-047 replays simultaneous single creates and rejects changes before availability checks", async () => {
+    const sql = getSql();
+    const staffId = await makeStaff(salonA);
+    const input = {
+      salonId: salonA, staffId, customerId: await makeCustomer(salonA),
+      serviceId: await makeService(salonA, staffId), date: monday, start: "10:00",
+      notes: "Testnotiz", idempotencyKey: randomUUID(),
+    };
+    const results = await Promise.all(Array.from({ length: 10 }, () => createAppointment(sql, actor, input)));
+    const [winner] = results.filter((result) => !result.reused);
+    expect(results.filter((result) => result.reused)).toHaveLength(9);
+    expect(new Set(results.map((result) => result.appointmentId))).toEqual(new Set([winner.appointmentId]));
+    for (const change of [
+      { notes: "Andere Notiz" }, { resourceId: "other_room" }, { start: "12:00" },
+      { priceCentsOverride: 1800 }, { source: "online" },
+    ]) {
+      await expect(createAppointment(sql, actor, { ...input, ...change })).rejects.toMatchObject({
+        status: 409, code: "idempotency_mismatch",
+      });
+    }
+    expect(await countAllocations(staffId)).toBe(1);
+    await expectCreateEffects([winner.appointmentId]);
+  });
+
+  it("SF-047 serializes changed input for one key but isolates the same key in another salon", async () => {
+    const sql = getSql();
+    const idempotencyKey = randomUUID();
+    async function command(salonId: string) {
+      const staffId = await makeStaff(salonId);
+      return {
+        salonId, staffId, idempotencyKey, date: monday, start: "10:00",
+        customerId: await makeCustomer(salonId), serviceId: await makeService(salonId, staffId),
+      };
+    }
+    const first = await command(salonA);
+    const otherSalon = await command(salonB);
+    const results = await Promise.allSettled([
+      createAppointment(sql, actor, first),
+      createAppointment(sql, actor, { ...first, start: "14:00" }),
+      createAppointment(sql, actor, otherSalon),
+    ]);
+    expect(results[2]).toMatchObject({ status: "fulfilled", value: { reused: false } });
+    const rejected = results.filter((result) => result.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expectHttp409(rejected[0].reason, "idempotency_mismatch");
+    expect(await countAllocations(first.staffId)).toBe(1);
+    expect(await countAllocations(otherSalon.staffId)).toBe(1);
+  });
+
+  it("SF-047 commits exactly one of 50 competing keys, then allows a rolled-back key to retry", async () => {
+    const sql = getSql();
+    const staffId = await makeStaff(salonA);
+    const input = {
+      salonId: salonA, staffId, customerId: await makeCustomer(salonA),
+      serviceId: await makeService(salonA, staffId), date: monday, start: "10:00",
+    };
+    const attempts = Array.from({ length: 50 }, () => ({ ...input, idempotencyKey: randomUUID() }));
+    const results = await Promise.allSettled(attempts.map((attempt) => createAppointment(sql, actor, attempt)));
+    const wins = results.filter((result) => result.status === "fulfilled");
+    expect(wins).toHaveLength(1);
+    for (const result of results) {
+      if (result.status === "rejected") expectHttp409(result.reason, "conflict");
+    }
+    const { appointmentId } = wins[0].value;
+    expect(await sql`SELECT id FROM appointments WHERE customer_id = ${input.customerId}`).toEqual([{ id: appointmentId }]);
+    expect(await countAllocations(staffId, true)).toBe(1);
+    await expectCreateEffects([appointmentId]);
+    const keys = attempts.flatMap((attempt) => bookingKeys(actor, attempt));
+    expect(await sql`SELECT key FROM idempotency_keys WHERE key = ANY(${keys})`).toHaveLength(1);
+
+    const loser = attempts[results.findIndex((result) => result.status === "rejected")];
+    await cancelAppointment(sql, actor, { appointmentId, expectedVersion: 1 });
+    await expect(createAppointment(sql, actor, loser)).resolves.toMatchObject({ reused: false });
+    expect(await countAllocations(staffId, true)).toBe(1);
+  }, 30_000);
 
   it("IT-07 releases the interval on cancel and keeps the audit trail", async () => {
     const sql = getSql();
@@ -563,5 +658,121 @@ describe.skipIf(!process.env.DATABASE_URL)("NS-017 booking engine", () => {
         allowUnavailableOverride: true,
       }),
     ).rejects.toMatchObject({ status: 409, code: "conflict" });
+  });
+
+  it("SF-047 replays groups in guest order and rejects a changed group without side effects", async () => {
+    const sql = getSql();
+    const staffId = await makeStaff(salonA);
+    const serviceId = await makeService(salonA, staffId);
+    const idempotencyKey = randomUUID();
+    const guests = ["14:00", "10:00", "12:00"].map((start, index) => ({
+      staffId, serviceId, date: monday, start,
+      displayName: `Testgruppe ${idempotencyKey} ${index}`,
+      basePriceCents: 3000 + 100 * index,
+    }));
+    const input = { salonId: salonA, idempotencyKey, guests };
+    const results = await Promise.all(Array.from({ length: 6 }, () => createGroupAppointment(sql, actor, input)));
+    const created = results.filter((result) => !result.reused);
+    expect(created).toHaveLength(1);
+    const [group] = created;
+    expect(group.appointments.map((item) => item.priceCents)).toEqual([2550, 2635, 2720]);
+    for (const result of results) {
+      expect(result.bookingGroupId).toBe(group.bookingGroupId);
+      expect(result.appointmentIds).toEqual(group.appointmentIds);
+      expect(result.appointments.map((item) => item.priceCents)).toEqual([2550, 2635, 2720]);
+    }
+    for (const changed of [
+      [...guests].reverse(),
+      [...guests.slice(0, 2), { ...guests[2], displayName: "Andere Person" }],
+      [...guests.slice(0, 2), { ...guests[2], basePriceCents: 3201 }],
+      [...guests.slice(0, 2), { ...guests[2], notes: "Neue Notiz" }],
+    ]) {
+      await expect(createGroupAppointment(sql, actor, { ...input, guests: changed })).rejects.toMatchObject({
+        status: 409, code: "idempotency_mismatch",
+      });
+    }
+    const names = guests.map((guest) => guest.displayName);
+    expect(await sql`SELECT id FROM customers WHERE display_name = ANY(${names})`).toHaveLength(3);
+    expect(await sql`SELECT id FROM appointments WHERE booking_group_id = ${group.bookingGroupId}`).toHaveLength(3);
+    expect(await sql`
+      SELECT id FROM outbox_events
+      WHERE aggregate_id = ${group.bookingGroupId} AND event_type = 'booking_group.created'
+    `).toHaveLength(1);
+    expect(await countAllocations(staffId)).toBe(3);
+    await expectCreateEffects(group.appointmentIds);
+  });
+
+  it("books three guests as one discounted group and rolls back on conflict", async () => {
+    const sql = getSql();
+    const staffA = await makeStaff(salonA);
+    const staffB = await makeStaff(salonA);
+    const staffC = await makeStaff(salonA);
+    const serviceId = await makeService(salonA, staffA, 60);
+    await sql`INSERT INTO staff_services (staff_id, service_id) VALUES (${staffB}, ${serviceId})`;
+    await sql`INSERT INTO staff_services (staff_id, service_id) VALUES (${staffC}, ${serviceId})`;
+    const blocker = await makeCustomer(salonA);
+    const blocking = await createAppointment(sql, actor, {
+      salonId: salonA,
+      staffId: staffC,
+      customerId: blocker,
+      serviceId,
+      date: monday,
+      start: "11:00",
+      idempotencyKey: `idemp_group_block_${randomUUID()}`,
+    });
+
+    const suffix = randomUUID();
+    const input = {
+      salonId: salonA,
+      idempotencyKey: randomUUID(),
+      guests: [
+        { staffId: staffA, serviceId, date: monday, start: "10:00", displayName: `Gruppe Anna ${suffix}` },
+        { staffId: staffB, serviceId, date: monday, start: "10:00", displayName: `Gruppe Bea ${suffix}` },
+        { staffId: staffC, serviceId, date: monday, start: "11:00", displayName: `Gruppe Cara ${suffix}` },
+      ],
+    };
+    const names = input.guests.map((guest) => guest.displayName);
+    const groupsBefore = await sql`SELECT count(*) FROM booking_groups WHERE salon_id = ${salonA}`;
+    await expect(createGroupAppointment(sql, actor, input)).rejects.toMatchObject({
+      status: 409, code: "conflict",
+    });
+    expect(await sql`SELECT count(*) FROM booking_groups WHERE salon_id = ${salonA}`).toEqual(groupsBefore);
+    expect(await sql`SELECT key FROM idempotency_keys WHERE key = ANY(${bookingKeys(actor, input)})`).toHaveLength(0);
+    expect(await sql`SELECT id FROM customers WHERE display_name = ANY(${names})`).toHaveLength(0);
+    const orphanAppts = await sql<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM appointments a
+      JOIN customers c ON c.id = a.customer_id
+      WHERE a.salon_id = ${salonA} AND c.display_name = ANY(${names})
+    `;
+    expect(orphanAppts[0]?.count ?? 0).toBe(0);
+    expect(await countAllocations(staffA)).toBe(0);
+    expect(await countAllocations(staffB)).toBe(0);
+    await cancelAppointment(sql, actor, { appointmentId: blocking.appointmentId, expectedVersion: 1 });
+    await expect(createGroupAppointment(sql, actor, input)).resolves.toMatchObject({ reused: false });
+
+    const staffD = await makeStaff(salonA);
+    await sql`INSERT INTO staff_services (staff_id, service_id) VALUES (${staffD}, ${serviceId})`;
+    const group = await createGroupAppointment(sql, actor, {
+      salonId: salonA,
+      guests: [
+        { staffId: staffA, serviceId, date: monday, start: "12:00", displayName: "Gruppe Dora" },
+        { staffId: staffB, serviceId, date: monday, start: "12:00", displayName: "Gruppe Ella" },
+        { staffId: staffD, serviceId, date: monday, start: "12:00", displayName: "Gruppe Fay" },
+      ],
+      idempotencyKey: `idemp_group_ok_${randomUUID()}`,
+    });
+    expect(group.discountPercent).toBe(15);
+    expect(group.appointmentIds).toHaveLength(3);
+    expect(group.appointments.every((item) => item.priceCents === 2975)).toBe(true);
+
+    const linked = await sql<{ booking_group_id: string | null; price: number }[]>`
+      SELECT a.booking_group_id, i.price_cents_snapshot AS price
+      FROM appointments a
+      JOIN appointment_services i ON i.appointment_id = a.id AND i.sequence = 1
+      WHERE a.id = ANY(${group.appointmentIds})
+    `;
+    expect(linked).toHaveLength(3);
+    expect(new Set(linked.map((row) => row.booking_group_id)).size).toBe(1);
+    expect(linked.every((row) => row.price === 2975)).toBe(true);
   });
 });

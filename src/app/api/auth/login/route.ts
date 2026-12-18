@@ -36,6 +36,7 @@ export async function POST(request: Request) {
     jar.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: "lax",
+      secure: process.env.VERCEL === "1" || process.env.SALONFLOW_SECURE_COOKIES === "1",
       path: "/",
       expires,
     });

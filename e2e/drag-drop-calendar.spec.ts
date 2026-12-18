@@ -13,28 +13,29 @@ async function dragAppointmentToSlot(
   await expect(page.getByTestId("calendar-board")).toHaveAttribute("data-drag-saving", "false");
   const card = page.getByTestId(appointmentTestId);
   await expect(card).toBeVisible();
-  // Ensure the card is scrolled into the viewport before grabbing it
-  await card.scrollIntoViewIfNeeded();
+  // Center the grab point clear of sticky column headers and wait for a stable hit target.
+  await card.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest" }));
+  await card.hover({ position: { x: 24, y: 8 } });
   const cardBox = await card.boundingBox();
   if (!cardBox) throw new Error(`Missing boundingBox for ${appointmentTestId}`);
 
   const colHeader = page.getByTestId(`column-${targetStaffId}`);
   const timeRow = page.locator(`[data-time-axis-row="${targetTimeLabel}"]`);
+  // Grab near top-left inside the card (24px from left edge, 8px below card top)
+  const startX = cardBox.x + Math.min(24, cardBox.width / 2);
+  const startY = cardBox.y + 8;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 12, startY + 12, { steps: 3 });
+  await expect(card).toHaveAttribute("data-dragging", "true");
+  await timeRow.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest" }));
   const colBox = await colHeader.boundingBox();
   const rowBox = await timeRow.boundingBox();
   if (!colBox || !rowBox) {
     throw new Error(`Missing target boxes for ${targetStaffId} @ ${targetTimeLabel}`);
   }
-
-  // Grab near top-left inside the card (24px from left edge, 8px below card top)
-  const startX = cardBox.x + Math.min(24, cardBox.width / 2);
-  const startY = cardBox.y + 8;
   const targetX = colBox.x + Math.min(48, colBox.width / 2);
   const targetY = rowBox.y + 8;
-
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + 12, startY + 12, { steps: 3 });
   await page.mouse.move(targetX, targetY, { steps: 8 });
   await expect(page.getByTestId("calendar-drag-preview")).toBeVisible();
   await expect(page.getByTestId("calendar-drag-preview")).toHaveAttribute(
@@ -51,7 +52,13 @@ async function dragAppointmentToSlot(
   }
 
   if (options?.release !== false) {
+    const warning = await page.getByTestId("calendar-drag-preview").getAttribute("data-availability-kind");
+    const path = `/api/appointments/${appointmentTestId.replace(/^appointment-/, "")}`;
+    const saved = warning === "soft_unavailable" ? null : page.waitForResponse((response) =>
+      response.request().method() === "PATCH" && new URL(response.url()).pathname === path,
+    );
     await page.mouse.up();
+    if (saved) await saved;
     await expect(page.getByTestId("calendar-board")).toHaveAttribute("data-drag-saving", "false");
   }
 }

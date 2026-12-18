@@ -5,6 +5,10 @@ import postgres from "postgres";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
+  if (process.env.VERCEL === "1") {
+    console.error("DATABASE_URL is required for a Vercel deploy.");
+    process.exit(1);
+  }
   console.log("DATABASE_URL is not set, skipping remote migrate");
   process.exit(0);
 }
@@ -32,6 +36,10 @@ const [{ count }] = await sql`SELECT count(*)::int AS count FROM salons`;
 await sql.end();
 
 if (count === 0) {
+  if (process.env.VERCEL_ENV === "production") {
+    console.error("Production database is empty. Refusing to load the demo password. Provision accounts separately.");
+    process.exit(1);
+  }
   process.env.REMOTE_DATABASE = "1";
   for (const script of ["scripts/seed.mjs", "scripts/seed-demo.mjs"]) {
     const code = await new Promise((resolve) => {

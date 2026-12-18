@@ -6,30 +6,7 @@ if (!remote) await startLocalPostgres();
 const sql = postgres(remote ? process.env.DATABASE_URL : databaseUrl(), { max: 1 });
 const salonId = "salon_jeannie";
 
-await sql`UPDATE services SET active = false WHERE name ~ '^Shellac [0-9]+$' OR name LIKE '%Test%'`;
-await sql`DELETE FROM calendar_events WHERE description LIKE 'Team-Briefing%'`.catch(() => {});
-await sql`DELETE FROM idempotency_keys WHERE appointment_id IS NOT NULL AND appointment_id NOT LIKE 'appt_demo_%'`.catch(() => {});
-await sql`DELETE FROM appointment_audit WHERE appointment_id NOT LIKE 'appt_demo_%'`.catch(() => {});
-await sql`DELETE FROM resource_allocations WHERE appointment_id IS NOT NULL AND appointment_id NOT LIKE 'appt_demo_%'`.catch(() => {});
-await sql`DELETE FROM appointment_services WHERE appointment_id NOT LIKE 'appt_demo_%'`.catch(() => {});
-await sql`DELETE FROM appointments WHERE id NOT LIKE 'appt_demo_%'`.catch(() => {});
-await sql`DELETE FROM customers WHERE id LIKE 'cust_%-%' AND id NOT IN (SELECT DISTINCT customer_id FROM appointments WHERE customer_id IS NOT NULL)`.catch(() => {});
-
-const harness = await sql`
-  SELECT id FROM staff
-  WHERE display_name ~ '^Eva [0-9]+$' OR display_name LIKE 'Test %'
-`;
-for (const row of harness) {
-  await sql`UPDATE resource_allocations SET active = false WHERE resource_id IN (SELECT id FROM resources WHERE staff_id = ${row.id})`;
-  await sql`DELETE FROM weekly_shifts WHERE staff_id = ${row.id}`;
-  await sql`DELETE FROM staff_services WHERE staff_id = ${row.id}`;
-  await sql`DELETE FROM staff_salon_assignments WHERE staff_id = ${row.id}`;
-  await sql`UPDATE staff SET active = false, display_name = ${`Archiv ${row.id.slice(-4)}`} WHERE id = ${row.id}`;
-}
-await sql`DELETE FROM absences WHERE reason LIKE 'Fortbildung Nageldesign%'`.catch(() => {});
-await sql`DELETE FROM user_salon_roles WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'leitung.%@salonflow.local')`.catch(() => {});
-await sql`DELETE FROM users WHERE email LIKE 'leitung.%@salonflow.local'`.catch(() => {});
-
+// Tests use disposable databases. Never clear other bookings to install fixtures.
 const roster = [
   ["staff_anna", "Anna Vogel", "#f7c59f"],
   ["staff_clara", "Clara Hartmann", "#d7c4f2"],
@@ -280,6 +257,56 @@ for (const [id, staffId, customerId, , title, duration, price, start, end] of sa
   `;
 }
 
+// One fictional group booking (3 friends, 15% off) for calendar/reports demos
+const groupId = "bgroup_demo_friends";
+const groupNote = "Gruppenrabatt -15%";
+const groupPrice = Math.round(3500 * 0.85); // 2975
+await sql`DELETE FROM resource_allocations WHERE appointment_id LIKE 'appt_group_%'`.catch(() => {});
+await sql`DELETE FROM appointment_services WHERE appointment_id LIKE 'appt_group_%'`.catch(() => {});
+await sql`DELETE FROM appointments WHERE id LIKE 'appt_group_%'`.catch(() => {});
+await sql`DELETE FROM booking_groups WHERE id = ${groupId}`.catch(() => {});
+await sql`
+  INSERT INTO booking_groups (id, salon_id, created_by, guest_count, discount_percent)
+  VALUES (${groupId}, ${salonId}, NULL, 3, 15)
+  ON CONFLICT (id) DO NOTHING
+`.catch(() => {});
+const groupSamples = [
+  ["appt_group_1", "staff_lena", "cust_amira", "Maniküre", 45, groupPrice, "2026-11-09T17:00:00+01:00", "2026-11-09T17:45:00+01:00"],
+  ["appt_group_2", "staff_mira", "cust_alina", "Maniküre", 45, groupPrice, "2026-11-09T17:00:00+01:00", "2026-11-09T17:45:00+01:00"],
+  ["appt_group_3", "staff_anna", "cust_celia", "Maniküre", 45, groupPrice, "2026-11-09T17:00:00+01:00", "2026-11-09T17:45:00+01:00"],
+];
+for (const [id, staffId, customerId, title, duration, price, start, end] of groupSamples) {
+  const overlap = await sql`
+    SELECT 1 FROM resource_allocations
+    WHERE resource_id = ${`res_${staffId}`}
+      AND active
+      AND period && tstzrange(${start}::timestamptz, ${end}::timestamptz, '[)')
+  `;
+  if (overlap.length > 0) continue;
+  await sql`
+    INSERT INTO appointments (id, salon_id, customer_id, status, source, version, start_at, end_at, notes, booking_group_id)
+    VALUES (${id}, ${salonId}, ${customerId}, 'booked', 'internal', 1, ${start}, ${end}, ${groupNote}, ${groupId})
+    ON CONFLICT (id) DO NOTHING
+  `.catch(async () => {
+    await sql`
+      INSERT INTO appointments (id, salon_id, customer_id, status, source, version, start_at, end_at, notes)
+      VALUES (${id}, ${salonId}, ${customerId}, 'booked', 'internal', 1, ${start}, ${end}, ${groupNote})
+      ON CONFLICT (id) DO NOTHING
+    `;
+  });
+  await sql`
+    INSERT INTO appointment_services (
+      id, appointment_id, sequence, staff_id, title_snapshot, duration_minutes_snapshot, price_cents_snapshot
+    ) VALUES (${`item_${id}`}, ${id}, 1, ${staffId}, ${title}, ${duration}, ${price})
+    ON CONFLICT (id) DO NOTHING
+  `;
+  await sql`
+    INSERT INTO resource_allocations (id, resource_id, appointment_id, start_at, end_at, active)
+    VALUES (${`alloc_${id}`}, ${`res_${staffId}`}, ${id}, ${start}, ${end}, true)
+    ON CONFLICT (id) DO NOTHING
+  `;
+}
+
 // Sample unavailability blocks matching the reference video ("Julia is not available")
 const demoAbsences = [
   ["abs_demo_julia_1", "staff_julia", "2026-11-09T10:00:00+01:00", "2026-11-09T10:45:00+01:00", "Auffüllen mit Vegan-Gel"],
@@ -301,10 +328,6 @@ for (const sId of ["salon_jeannie", "salon_juliet", "salon_heide"]) {
     ON CONFLICT (salon_id) DO NOTHING
   `;
 }
-
-await sql`DELETE FROM price_change_rules WHERE id NOT LIKE 'pcr_demo_%'`.catch(() => {});
-await sql`DELETE FROM discount_codes WHERE id NOT LIKE 'dcode_demo_%'`.catch(() => {});
-await sql`DELETE FROM waiting_list_entries WHERE id NOT LIKE 'wait_demo_%'`.catch(() => {});
 
 const demoDiscountCodes = [
   ["dcode_demo_1", "SPRING15", "special_events", 15, 2, true],

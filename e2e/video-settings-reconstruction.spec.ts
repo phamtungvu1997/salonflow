@@ -13,6 +13,8 @@ test.describe("Video-Driven Settings Module Reconstruction (Slices 1–5 + Cross
 
     // Login as Owner
     await page.goto("/anmelden");
+    await page.getByTestId("login-email").fill("owner@salonflow.example");
+    await page.getByTestId("login-password").fill("salonflow-dev");
     await page.getByTestId("login-submit").click();
     await expect(page).toHaveURL(/\/kalender/);
 

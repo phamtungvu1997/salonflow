@@ -1,19 +1,20 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { useRouter } from "next/navigation";
 
 import { SalonflowLogo } from "@/components/brand/salonflow-logo";
 import { Button } from "@/components/ui/button";
 
 export default function AnmeldenPage() {
-  const router = useRouter();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const form = new FormData(event.currentTarget);
     setError(null);
+    setPending(true);
     const response = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -21,14 +22,18 @@ export default function AnmeldenPage() {
         email: form.get("email"),
         password: form.get("password"),
       }),
-    });
-    if (!response.ok) {
-      const body = (await response.json()) as { error?: string };
-      setError(body.error ?? "Anmeldung fehlgeschlagen");
+    }).catch(() => null);
+    if (!response?.ok) {
+      setPending(false);
+      setError(response?.status === 401 ? "Anmeldung fehlgeschlagen." : "Anmeldung nicht möglich. Bitte erneut versuchen.");
       return;
     }
-    router.push("/kalender");
-    router.refresh();
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel("salonflow-login");
+      channel.postMessage("login");
+      channel.close();
+    }
+    window.location.replace("/kalender");
   }
 
   return (
@@ -40,7 +45,7 @@ export default function AnmeldenPage() {
       <div className="w-full rounded-xl border border-border bg-card p-6 shadow-panel">
         <h1 className="font-display text-3xl tracking-tight">Anmelden</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Lokale Entwicklungszugänge. Passwort für alle Seed-Konten: salonflow-dev
+          Mit deinem persönlichen SalonFlow-Konto anmelden.
         </p>
         <form className="mt-4 space-y-3" onSubmit={onSubmit}>
           <label className="block text-sm">
@@ -49,7 +54,7 @@ export default function AnmeldenPage() {
               name="email"
               type="email"
               required
-              defaultValue="empfang.jeannie@salonflow.example"
+              autoComplete="username"
               className="mt-1 h-10 w-full rounded-md border border-input px-3"
               data-testid="login-email"
             />
@@ -60,14 +65,14 @@ export default function AnmeldenPage() {
               name="password"
               type="password"
               required
-              defaultValue="salonflow-dev"
+              autoComplete="current-password"
               className="mt-1 h-10 w-full rounded-md border border-input px-3"
               data-testid="login-password"
             />
           </label>
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <Button type="submit" data-testid="login-submit">
-            Anmelden
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+          <Button type="submit" disabled={pending} data-testid="login-submit">
+            {pending ? "Anmeldung läuft …" : "Anmelden"}
           </Button>
         </form>
       </div>
